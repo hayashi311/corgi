@@ -54,7 +54,7 @@ h1 svg{display:block;width:100%;overflow:visible}
   #actions{margin:0;gap:5px}
 }
 #status{display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;background:linear-gradient(#82cce3,#d5eff1 58%,#fff1d5);color:var(--ink);padding:20px}
-#status p{margin:16px 0;line-height:1.65;max-width:32em;max-height:45dvh;overflow:auto;overflow-wrap:anywhere}
+#status p{margin:16px 0;line-height:1.65;max-width:32em;max-height:45dvh;overflow:auto;overflow-wrap:anywhere;white-space:pre-line;user-select:text;-webkit-user-select:text}
 #retry{width:180px;font-size:15px;height:48px}
 #loading{display:flex;gap:10px}
 #loading i{width:10px;height:10px;border-radius:50%;background:currentColor;animation:lift 1.15s ease-in-out infinite}
@@ -1158,10 +1158,29 @@ fn bakeBanks(@builtin(global_invocation_id) i:vec3u){
   textureStore(clouds,i.xy,vec4f(total,trans));
 }
 `;
+// WebKit may include the entire generated Metal program before the first
+// compiler diagnostic. Keep the raw error in the console, not in the UI.
+function gpuMessage(error,label=''){
+  const text=error.message||String(error);
+  const metal=/generated metal:/i.test(text);
+  if(!label&&!metal)return text;
+  const tag='CORGI 39 / '+(label||'WebGPU');
+  const end=text.lastIndexOf(' - error ');
+  const reason=metal?(end>=0?text.slice(end+9):''):text;
+  const diagnostic=reason.match(/(?:fatal )?error:\s*([^\r\n]+)/i)?.[1]||reason.split(/[\r\n]/)[0];
+  return 'シェーダーを準備できませんでした。\n'+tag+(diagnostic?'\n'+diagnostic.slice(0,160):'');
+}
+async function compilePipeline(desc){
+  try{
+    return await (desc.compute?device.createComputePipelineAsync(desc):device.createRenderPipelineAsync(desc));
+  }catch(error){
+    throw new Error(gpuMessage(error,desc.label),{cause:error});
+  }
+}
 async function bakeSky(r){
   const module=device.createShaderModule({label:'Isaro coastal atmosphere',code:skyBake});
   const [noise,banks]=await Promise.all(['bakeNoise','bakeBanks'].map(entryPoint=>
-    device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint},label:entryPoint})));
+    compilePipeline({layout:'auto',compute:{module,entryPoint},label:entryPoint})));
   const usage=GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING;
   const volume=device.createTexture({label:'periodic weather',dimension:'3d',size:[64,64,64],format:'rgba8unorm',usage});
   const sky=device.createTexture({label:'cloud light and transmission',size:[2560,768],format:'rgba8unorm',usage});
@@ -1183,16 +1202,21 @@ async function bakeSky(r){
 const viewUniform=`
 diagnostic(off, derivative_uniformity);
 struct View {
-  eye: vec3f, time: f32,
-  dog: vec3f, pace: f32,
-  basis: mat3x3f,
+  // Keep renderFrame's 16-byte rows. Avoid Metal's packed triples in
+  // buffer structures, including the padded columns of a 3x3 matrix.
+  eyeTime: vec4f,
+  dogPace: vec4f,
+  right: vec4f, up: vec4f, forward: vec4f,
   lens: vec2f, viewport: vec2f,
-  wind: vec3f, wobble: f32,
+  windWobble: vec4f,
   eyeShift: vec2f, optics: f32, screen: f32,
   depthPass: u32, layers: f32, reflection: f32, immersion: f32,
   pads:array<vec4f,4>,
 }
 @group(0) @binding(0) var<uniform> view: View;
+fn cameraBasis()->mat3x3f{
+  return mat3x3f(view.right.xyz,view.up.xyz,view.forward.xyz);
+}
 `;
 const shared=viewUniform+`
 @group(0) @binding(1) var repeatLinear: sampler;
@@ -1211,11 +1235,11 @@ fn lightClip(p:vec3f)->vec4f{
 ${marineAir}
 const lightX=normalize(vec3f(sun.z,0.,-sun.x));
 fn shadeCoord(p:vec3f)->vec3f{
-  var v=p-view.dog;
+  var v=p-view.dogPace.xyz;
   return vec3f(dot(v,lightX),dot(v,cross(sun,lightX)),-dot(v,sun))*.625;
 }
 fn sat(x:f32)->f32{return clamp(x,0.,1.);}
-// All directions point from the surface to the source or the view.eye.
+// All directions point from the surface to the source or the eye.
 // Keep the light, reflected sky and HDR shoulder common to every material.
 fn edge5(cosine:f32)->f32{
   var e=1.-sat(cosine); var e2=e*e;
@@ -1242,7 +1266,7 @@ fn facetSun(n:vec3f, v:vec3f, variance:vec2f, f0:f32)->f32{
   var sunMask=2.*nl/(nl+sqrt(nl*nl+sigma*(1.-nl*nl)));
   return .5*fresnel(f0,dot(sun,h))*pdf*sunMask/eyeMask;
 }
-// Rough diffuse backscatter increases towards a low sun behind the view.eye.
+// Rough diffuse backscatter increases towards a low sun behind the eye.
 fn diffuseView(n:vec3f, v:vec3f, rough:f32)->f32{
   var lh=dot(sun,bisector(v));
   var grazing=.5+2.*rough*lh*lh;
@@ -1284,11 +1308,11 @@ fn airHaze(ray:vec3f)->vec3f{
 // finite approaching the horizon. Wind speed is in metres per second.
 fn upperSky(sky:vec3f,ray:vec3f)->vec3f{
   if(ray.y<=.045){return sky;}
-  let height=7600.-view.eye.y;
+  let height=7600.-view.eyeTime.y;
   let range=2.*height/(ray.y+sqrt(ray.y*ray.y+2.*height/6371000.));
   let drift=vec2f(12.,-5.);
   let axis=normalize(drift);
-  let pos=view.eye.xz+range*ray.xz-drift*view.time;
+  let pos=view.eyeTime.xz+range*ray.xz-drift*view.eyeTime.w;
   var q=vec2f(dot(pos,axis),dot(pos,vec2f(axis.y,-axis.x)))/vec2f(68000.,26000.);
   let large=textureSampleLevel(skyNoise,repeatLinear,vec3f(q,.27),0.);
   q.y+=.12*large.r+.055*large.g;
@@ -1313,9 +1337,9 @@ fn atmosphere(ray:vec3f)->vec3f{
 // wave normals drop below a pixel. Share the horizon with the sky pass.
 fn offshoreLight(r:vec3f,haze:vec3f)->vec3f{
   let q=vec2f(atan2(r.x,r.z),r.y)*vec2f(1.27324,3.71);
-  let surf=textureSampleLevel(grainMap,repeatLinear,q+vec2f(0.,.025*view.time),1.3);
+  let surf=textureSampleLevel(grainMap,repeatLinear,q+vec2f(0.,.025*view.eyeTime.w),1.3);
   let sparkle=smoothstep(.685,.975,.51*surf.r+.49*surf.b+.22*sin(110.*q.y+93.*q.x)*surf.b)*pow(sat(dot(normalize(r.xz),normalize(sun.xz))),14.);
-  let chop=textureSampleLevel(grainMap,repeatLinear,1.9*q-vec2f(.012,.029)*view.time,1.).b;
+  let chop=textureSampleLevel(grainMap,repeatLinear,1.9*q-vec2f(.012,.029)*view.eyeTime.w,1.).b;
   let swell=vec3f(.16,.322,.46)*(.15+.96*surf.r+.68*chop)+vec3f(.94,.91,.84)*sparkle;
   return mix(swell,haze,.15+.24*(1.-smoothstep(.0,.074,-r.y)));
 }
@@ -1335,7 +1359,7 @@ fn fbm(input_p:vec2f)->f32{var p=input_p;
   return v;
 }
 fn project(p:vec3f)->vec4f{
-  var v=(p-view.eye)*view.basis;
+  var v=(p-view.eyeTime.xyz)*cameraBasis();
   return vec4f(v.xy/view.lens,v.z*1.000095-.0195,v.z);
 }
 fn shade(p:vec3f)->f32{
@@ -1362,7 +1386,7 @@ fn shade(p:vec3f)->f32{
 }
 ${coastHeight}
 fn mark(p:vec2f)->f32{
-  var near=abs(p-view.dog.xz);
+  var near=abs(p-view.dogPace.xz);
   var fade=1.-smoothstep(2.78,3.04,max(near.x,near.y));
   return (textureSampleLevel(track,repeatLinear,(p/.012+vec2f(.5))/512.,0.).r)*fade;
 }
@@ -1418,7 +1442,7 @@ fn profile(a:f32,y:f32)->Look{
   if(a>0.){return Look(coat.lift+shade*coatTilt,coat.bands);}
   if(a== -3.){return air;}
   if(a== -2.){
-    let high=smoothstep(1.55,7.,view.eye.y);
+    let high=smoothstep(1.55,7.,view.eyeTime.y);
     let tint=mix(sea.lift+shade*seaTilt,offshore.lift+shade*offshoreTilt,high);
     return Look(tint,mix(sea.bands,offshore.bands,high));
   }
@@ -1489,7 +1513,7 @@ fn samplePlate(uv:vec2f)->vec3f{
     let uv=coord.xy/view.viewport;
     let slope=(uv*2.-1.)*view.lens;
     let cos2=1./(1.+dot(slope,slope));
-    let scatter=.03*smoothstep(.68,.92,dot(view.basis[2],sun));
+    let scatter=.03*smoothstep(.68,.92,dot(view.forward.xyz,sun));
     if(scatter>0.){
       let radius=1.2*view.viewport.x/1152.;
       let x=vec2f(radius,0.)/view.viewport;
@@ -1538,7 +1562,7 @@ fn groom(n:vec3f, t:f32, seed:f32)->vec3f{
   var uv=cellUV;
   var tuft=sin(uv.x*1.19+.37*uv.y+1.2*sin(uv.y*.72))*.59
     +.34*cos(.32*uv.y-.58*uv.x);
-  var run=min(1.,view.pace*.38);
+  var run=min(1.,view.dogPace.w*.38);
   var wave=sway.w;
   var lay=side*sway.x+up*sway.y-f*sway.z;
   var gust=side*(sway.x*.82)+up*(.44*wave+.33*sway.y)-f*.24*run;
@@ -1643,7 +1667,7 @@ var<private> uv: vec2f;
 @fragment fn fs(data:Output)->@location(0) vec4f {
   fragCoord=data.clip;
   uv=data.uv;
-  var r=normalize(view.basis*vec3f(uv*view.lens,1.));
+  var r=normalize(cameraBasis()*vec3f(uv*view.lens,1.));
   let mist=airHaze(r);
   if(r.y<-.002){return vec4f(linearColor(offshoreLight(r,mist)),-2.);}
   let layer=cloudLayer(r);
@@ -1683,9 +1707,9 @@ var<private> dune: vec3f;
   var clip:vec4f;
   let vertexIndex=i32(id);
   grid=in_grid;
-  var p=grid+round(view.dog.xz/.012)*.012;
+  var p=grid+round(view.dogPace.xz/.012)*.012;
   // Interpolate the broad dune gradient. Reserve per-pixel work for the
-  // displaced layer, view.wind ripples, water film and individual bright facets.
+  // displaced layer, wind ripples, water film and individual bright facets.
   var e=vec2f(.012,0.);
   var y=sand(p);
   pos=vec3f(p.x,y+mark(p),p.y);
@@ -1702,8 +1726,8 @@ var<private> dune: vec3f;
   fragCoord=data.clip;
   pos=data.pos; dune=data.dune;
   var p=pos.xz;
-  var d=length(pos-view.eye); var dist=p.x-shore(p.y);
-  var v=normalize(view.eye-pos);
+  var d=length(pos-view.eyeTime.xyz); var dist=p.x-shore(p.y);
+  var v=normalize(view.eyeTime.xyz-pos);
   var mottling=textureSample(grainMap,repeatLinear,p*.045);
   // Five sub-millimetre relief samples, only at grazing angles nearby.
   // Keep derivatives from the unshifted footprint to filter distant grains.
@@ -1732,11 +1756,11 @@ var<private> dune: vec3f;
   var lastWash=0.;var damp=0.;var previous=0.;
   if(dist<3.6){
     var boundary=dist+.25*(coarse.r-.5)+.43*(mottling.r-.5);
-    lastWash=runup(p.y,view.time-.83);
+    lastWash=runup(p.y,view.eyeTime.w-.83);
     boundary+=.095*sin(p.y*5.8+p.x*8.2)+.088*(1.-lastWash);
     wet=1.-smoothstep(.62,2.8,boundary);
-    damp=runup(p.y,view.time-.41);
-    previous=runup(p.y,view.time-1.38);
+    damp=runup(p.y,view.eyeTime.w-.41);
+    previous=runup(p.y,view.eyeTime.w-1.38);
     let reach=max(max(lastWash,damp),previous-.13);
     fresh=smoothstep(-.36,.04,reach-boundary);
     film=1.-smoothstep(.55,2.31,boundary+.35*(mottling.r-.5)+.26*(coarse.r-.52));
@@ -1745,7 +1769,7 @@ var<private> dune: vec3f;
   // Wind ripples have an asymmetric crest and a broken, wandering phase.
   var e=vec2f(.012,0.);
   var center=0.;var xp=0.;var xn=0.;var zp=0.;var zn=0.;
-  if(all(abs(p-view.dog.xz)<vec2f(3.06))){
+  if(all(abs(p-view.dogPace.xz)<vec2f(3.06))){
     center=mark(p);xp=mark(p+e);xn=mark(p-e);zp=mark(p+e.yx);zn=mark(p-e.yx);
   }
   var disturbed=sat(85.*abs(center)+32.*(abs(xp-xn)+abs(zp-zn)));
@@ -1771,10 +1795,10 @@ var<private> dune: vec3f;
   var mountain=dune.z-center-.38*sun.y-.03;
   var duneShadow=1.-smoothstep(.0,.139,mountain);
   var shadeMask=sh*duneShadow;
-  var ao=(1.-.39*cavity)*(1.-(.28+.36*wet)*sat(-center*58.))*(1.-.36*exp(-dot(p-view.dog.xz,p-view.dog.xz)*24.));
+  var ao=(1.-.39*cavity)*(1.-(.28+.36*wet)*sat(-center*58.))*(1.-.36*exp(-dot(p-view.dogPace.xz,p-view.dogPace.xz)*24.));
   // Pad contact darkens the actual support area even in scattered sky light.
   // A rising paw leaves a larger and much fainter penumbra.
-  let distDog=length(p-view.dog.xz);
+  let distDog=length(p-view.dogPace.xz);
   if(distDog<.77){
     for(var j=0u;j<4u;j++){
       let pad=view.pads[j];
@@ -1811,7 +1835,7 @@ var<private> dune: vec3f;
   var lobe=facetSun(n,v,vec2f(sigma*.72,sigma*.47),mix(.044,.0204,film));
   var glint=lobe*(.76+3.6*film+1.2*polish);
   // A fixed quartz facet flashes only when view and light bisect its
-  // normal. Do not use view.time noise; a stationary camera holds the glint.
+  // normal. Do not use time noise; a stationary camera holds the glint.
   var halfRay=bisector(v);
   // Seed a stable facet per patch of grains in beach coordinates.
   // Independent of the mip-filtered colour map, even at grazing angles.
@@ -1854,7 +1878,7 @@ var<private> dune: vec3f;
   // A receding front leaves an irregular lace of wet foam on the sand
   // outside the last water triangle. Advect it with the previous wash.
   if(abs(dist)<1.34&&d<10.){
-    let t=view.time;
+    let t=view.eyeTime.w;
     let advect=vec2f(p.x-.061*damp+.032*lastWash,p.y-.014*t);
     let stretch=vec2f(1.24,1.67)*advect+.112*vec2f(coarse.r,mottling.r);
     let foamCell=textureSampleLevel(grainMap,repeatLinear,stretch,0.);
@@ -1891,7 +1915,7 @@ var<private> breakers: vec4f;
 var<private> bedHeight: f32;
 
 fn surfaceAt(p:vec2f)->vec4f{
-  var d=p.x-shore(p.y); var z=p.y; var t=view.time;
+  var d=p.x-shore(p.y); var z=p.y; var t=view.eyeTime.w;
   let floorY=bottomAt(p.x,z,d);
   let depth=max(0.,.054-floorY);
   let shelf=1.-smoothstep(.14,1.16,depth);
@@ -1909,7 +1933,7 @@ fn surfaceAt(p:vec2f)->vec4f{
   let swell=.68*crest*group+.38*cos(second)+.21*cos(crossSea);
   let shoal=smoothstep(.036,.15,depth)*(1.-smoothstep(.25,.76,depth));
   let curl=smoothstep(.24,.96,swell+.19*onBar+.13*shelf);
-  let damp=1.-smoothstep(6.,26.,length(p-view.eye.xz));
+  let damp=1.-smoothstep(6.,26.,length(p-view.eyeTime.xz));
   let chop=.026*sin(4.17*p.x-2.04*z-3.7*t)+.015*sin(6.22*p.x+4.51*z-5.7*t)
     +.009*cos(10.*p.x-9.*z-7.8*t);
   var height=.054+(.128+.061*shelf+.029*onBar)*swell+damp*chop;
@@ -1932,7 +1956,7 @@ fn surfaceAt(p:vec2f)->vec4f{
   var clip:vec4f;
   let vertexIndex=i32(id);
   grid=in_grid;
-  var p=grid+vec2f(0.,view.dog.z);
+  var p=grid+vec2f(0.,view.dogPace.z);
   // Suppress the three analytic wave evaluations well behind the frustum.
   let levelPos=vec3f(p.x,.054,p.y);
   let approx=project(levelPos);
@@ -1979,8 +2003,8 @@ fn wake(p:vec2f)->f32{
 @fragment fn fs(data:Output)->@location(0) vec4f {
   fragCoord=data.clip;
   pos=data.pos; waterNormal=data.waterNormal; breakers=data.breakers; bedHeight=data.bedHeight;
-  var v=normalize(view.eye-pos);
-  var t=view.time; var dist=length(view.eye-pos); var deep=-breakers.w;
+  var v=normalize(view.eyeTime.xyz-pos);
+  var t=view.eyeTime.w; var dist=length(view.eyeTime.xyz-pos); var deep=-breakers.w;
   var p=pos.xz;
   let atRest=max(0.,.054-bedHeight);
   // Footprint depressions fill and narrow raised rims break the foam.
@@ -1989,7 +2013,7 @@ fn wake(p:vec2f)->f32{
   let mass=.68*atRest+.32*depth;
   let wash=1.-smoothstep(.026,.294,mass);
   let transparency=exp(-depth*(7.1+1.8*wash));
-  var wd=abs(p-view.dog.xz);
+  var wd=abs(p-view.dogPace.xz);
   var nearPaw=1.-smoothstep(1.38,1.78,max(wd.x,wd.y));
   var e=vec2f(.015,0.);
   var rip=vec2f(0.);
@@ -2023,7 +2047,7 @@ fn wake(p:vec2f)->f32{
   var sea=mix(vec3f(.019,.307,.344),vec3f(.012,.158,.262),smoothstep(.17,1.62,mass));
   sea+=vec3f(.053,.126,.135)*(breakers.y*.54+.4*sat(n.x+.53)+.18*(a.r-.45));
   var shine=max(0.,dot(sun,reflected));
-  var reflection=shorelineMirror(atmosphere(reflected),slope+waterNormal.xz,length(p-view.dog.xz),.84*wash);
+  var reflection=shorelineMirror(atmosphere(reflected),slope+waterNormal.xz,length(p-view.dogPace.xz),.84*wash);
   var bottom=vec3f(.593,.446,.322)*(.79+.18*a.r+.07*b.a);
   bottom*=1.-.38*sat(-trackDepth*37.);
   // Compare a pixel's footprint before and after refraction at the
@@ -2104,7 +2128,7 @@ fn wake(p:vec2f)->f32{
   if(dist>38.){water=mix(water,offshoreLight(-v,airHaze(-v)),smoothstep(38.,116.,dist));}
   var result=linearColor(water);
   if(view.immersion>0.&&nearPaw>0.&&dist<3.6){
-    let offset=vec2f(dot(n,view.basis[0]),-dot(n,view.basis[1]));
+    let offset=vec2f(dot(n,view.right.xyz),-dot(n,view.up.xyz));
     // Pin the silhouette at the waterline. A bent ray that lands on
     // open water cannot cut a hole between a paw and its leg.
     let screen=fragCoord.xy/view.viewport;
@@ -2174,7 +2198,7 @@ var<private> material: vec4f;
   fragCoord=data.clip;
   pos=data.pos; normal=data.normal; material=data.material;
   var kind=material.w;
-  var n=normalize(normal); var v=normalize(view.eye-pos);
+  var n=normalize(normal); var v=normalize(view.eyeTime.xyz-pos);
   var base=material.rgb;
 
   var nl=dot(n,sun); var rim=pow(1.-sat(dot(n,v)),3.);
@@ -2232,7 +2256,7 @@ var<private> material: vec4f;
 
   rgb*=.81+.19*smoothstep(.012,.115,pos.y-sand(pos.xz));
   let surface=select(select(1.,-4.,kind==9.),-5.,kind==8.);
-  return vec4f(linearColor(fog(rgb,length(pos-view.eye))),surface);
+  return vec4f(linearColor(fog(rgb,length(pos-view.eyeTime.xyz))),surface);
 }`,
   skin:`
 struct FurMotion {tip:vec4f, speed:vec4f, last:vec4f, grain:vec4f, breeze:vec4f, rate:vec4f}
@@ -2282,7 +2306,7 @@ ${coatFlow}
     let a=in_cellUV.x*(6.2831853/24.);
     sole=vec3f(cos(a),-sin(a),in_grain.w-5.);
   }
-  return Output(shell,1.-smoothstep(.0035,.011,pigment.w)*smoothstep(.04,.11,grain.w),saddle,dot(n,normalize(view.eye-center)),sole,clip,bundle,pos,norm,color,strand,st);
+  return Output(shell,1.-smoothstep(.0035,.011,pigment.w)*smoothstep(.04,.11,grain.w),saddle,dot(n,normalize(view.eyeTime.xyz-center)),sole,clip,bundle,pos,norm,color,strand,st);
 }
 ${coatLight}
 @fragment fn fs(data:Output)->@location(0) vec4f{return shadeCoat(data);}
@@ -2291,7 +2315,7 @@ ${coatLight}
   if(data.pos.y>.235||data.pos.y<sand(data.pos.xz)+mark(data.pos.xz)-.002){discard;}
   let coat=shadeCoat(data);
   let wetLight=coat.rgb*vec3f(1.19,1.24,1.26);
-  return vec4f(wetLight,length(view.eye-data.pos));
+  return vec4f(wetLight,length(view.eyeTime.xyz-data.pos));
 }
 fn padPattern(sole:vec3f,row:f32)->vec4f{
   // Four oval digital pads sit in an arc above the gently lobed palm.
@@ -2317,7 +2341,7 @@ fn shadeCoat(data:Output)->vec4f {
   fragCoord=data.clip;
   bundle=data.bundle; pos=data.pos; norm=data.norm; color=data.color; strand=data.strand; st=data.st;
   shell=data.level;
-  var n=normalize(norm); var v=normalize(view.eye-pos);
+  var n=normalize(norm); var v=normalize(view.eyeTime.xyz-pos);
   // Filter subpixel fibres without losing the broad dark separations.
   // Short hairs fan out from the bridge of the nose. Keep their fine
   // variation along the grain, without the deep gaps of the long coat.
@@ -2363,7 +2387,7 @@ fn shadeCoat(data:Output)->vec4f {
     let skin=pad*(light-.14*smoothstep(.48,1.,d))+vec3f(glint);
     rgb=mix(rgb,skin,pattern.w);
   }
-  let coat=fog(rgb,length(pos-view.eye));
+  let coat=fog(rgb,length(pos-view.eyeTime.xyz));
   if(view.depthPass==2u){return vec4f(finish(coat),cover);}
   return vec4f(linearColor(coat),cover);
 }`,
@@ -2443,12 +2467,12 @@ ${coatFlow}
   let curl=transverse*(.84*deviation+.36*bundle.y)+right*(.43*(rnd-.5));
   curve+=pigment.w*curl*t*t*(2.9-2.45*t);
   strand=normalize(strand+curl*t*(5.8-7.35*t));
-  let toEye=view.eye-root;
+  let toEye=view.eyeTime.xyz-root;
   let mu=dot(n,normalize(toEye));
   let side=normalize(cross(strand,normalize(toEye))+right*.01);
   // A subpixel ribbon fades across a one-pixel footprint instead of
   // switching between a bright needle and a gap as the camera moves.
-  let pixel=2.*max(.045,dot(-toEye,view.basis[2]))/view.screen;
+  let pixel=2.*max(.045,dot(-toEye,view.forward.xyz))/view.screen;
   let thick=mix(.00016,.00069,smoothstep(.028,.20,grain.w));
   let radius=thick*select(1.04,.58,fine)*(.84+.37*rnd)*(.79+.24*bundle.x);
   let width=radius*(1.-.93*t*t);
@@ -2467,7 +2491,7 @@ ${coatLight}
 fn shadeCoat(data:Output)->vec4f {
   fragCoord=data.clip;
   bundle=data.bundle; pos=data.pos; norm=data.norm; color=data.color; strand=data.strand; st=data.st;
-  var n=normalize(norm); var v=normalize(view.eye-pos);
+  var n=normalize(norm); var v=normalize(view.eyeTime.xyz-pos);
   var t=st.y;
   let rgb=hairLight(n,v,strand,color,t,shade(pos+.003*n));
   let coverage=1.-smoothstep(.04,1.,abs(st.x));
@@ -2475,7 +2499,7 @@ fn shadeCoat(data:Output)->vec4f {
   // Taper its contribution while still letting the guard hair tip catch light.
   let facing=smoothstep(-.19-.12*t,.32-.07*t,data.facing);
   let cover=facing*coverage*(.65-.52*smoothstep(.54,.999,t))*(1.-.45*smoothstep(.85,2.1,fwidth(st.x)));
-  return vec4f(linearColor(fog(rgb,length(pos-view.eye))),cover);
+  return vec4f(linearColor(fog(rgb,length(pos-view.eyeTime.xyz))),cover);
 }`,
   spray:`
 struct Output {
@@ -2517,7 +2541,7 @@ fn sprayProfile(kind:f32,size:f32,depth:f32,seed:f32)->vec3f{
   var clip:vec4f;
   point=in_point; details=in_details; seed=in_seed;
   clip=project(point);
-  var ray=normalize(point-view.eye);
+  var ray=normalize(point-view.eyeTime.xyz);
   var back=pow(sat(dot(ray,sun)),3.);
   // A fleck is usually just a pixel. One shadow tap and one facet per
   // grain are enough. Flash intensity does not enlarge its silhouette.
@@ -2536,7 +2560,7 @@ fn sprayProfile(kind:f32,size:f32,depth:f32,seed:f32)->vec3f{
   light=vec3f(lit,back,glint*profile.z);
   attr=vec4f(details.yzw,seed);
   attr.y*=smoothstep(0.,.12,1.-details.z);
-  let offset=array<vec2f,4>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(1,1))[id];
+  let offset=vec2f(f32(id&1u),f32((id>>1u)&1u))*2.-1.;
   // Align a spray fan with the projected trajectory. Its width grows
   // after release. Single grains get only a sub-frame streak.
   var extent=offset*profile.x;
@@ -2547,7 +2571,7 @@ fn sprayProfile(kind:f32,size:f32,depth:f32,seed:f32)->vec3f{
     attr.y*=1.-smoothstep(.15,.36,size/view.viewport.y);
   }
   if(details.y==3.||details.y<=0.){
-    let vel=trajectory.xyz*view.basis;
+    let vel=trajectory.xyz*cameraBasis();
     let travel=vel.xy-clip.xy*view.lens*(vel.z/max(.075,clip.w));
     let axis=travel*inverseSqrt(.0001+dot(travel,travel));
     if(details.y==3.){
@@ -2588,7 +2612,7 @@ fn sprayProfile(kind:f32,size:f32,depth:f32,seed:f32)->vec3f{
     if(alpha<.003){discard;}
     return vec4f(linearColor(white*(1.02+.19*light.y)+.46*glint),alpha);
   }else if(attr.x>.5&&attr.x<1.5){
-    let uv=pointUV*.178+vec2f(seed,-seed)+vec2f(.048*attr.y,.013*view.time);
+    let uv=pointUV*.178+vec2f(seed,-seed)+vec2f(.048*attr.y,.013*view.eyeTime.w);
     let cloud=textureSample(grainMap,repeatLinear,uv);
     let wisps=smoothstep(.415,.68,cloud.r+.23*cloud.g-.21*r);
     let a=wisps*(1.-r)*(.083+.047*light.y)*attr.y*data.proximity;
@@ -2613,7 +2637,7 @@ fn sprayProfile(kind:f32,size:f32,depth:f32,seed:f32)->vec3f{
       let crust=textureSampleLevel(grainMap,repeatLinear,q*.091+vec2f(seed,seed*.27),0.);
       let edge=r+1.28*(crust.r-.41)+.54*(crust.b-.41)+1.37*q.x*q.y*(2.*seed-1.);
       let cover=1.-smoothstep(.26,.79,edge);
-      let sunward=dot(q,vec2f(dot(sun,view.basis[0]),-dot(sun,view.basis[1])));
+      let sunward=dot(q,vec2f(dot(sun,view.right.xyz),-dot(sun,view.up.xyz)));
       let facet=sat(.33+2.05*sunward+.94*(crust.r-.43)+.28*crust.b);
       let c=albedo*(.51+light.x*(.14+.86*facet));
       return vec4f(linearColor(c),fade*cover);
@@ -2639,8 +2663,8 @@ fn visible(i:u32)->bool{
   let k=22u*i;
   let p=vec3f(surface[k],surface[k+1u],surface[k+2u]);
   let n=vec3f(surface[k+3u],surface[k+4u],surface[k+5u]);
-  let eye=view.eye-p;
-  let v=(p-view.eye)*view.basis;
+  let eye=view.eyeTime.xyz-p;
+  let v=(p-view.eyeTime.xyz)*cameraBasis();
   let clip=vec4f(v.xy/view.lens,v.z*1.000095-.0195,v.z);
   let uv=clip.xy/clip.w*vec2f(.5,-.5)+.5;
   let size=vec2f(textureDimensions(hideDepth));
@@ -2665,13 +2689,15 @@ fn classify(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_in
     masks[i/64u*2u+lane]=vec4u(atomicLoad(&flags[t]),atomicLoad(&flags[t+1u]),atomicLoad(&flags[t+2u]),0u);
   }
 }
-var<workgroup> scan:array<vec3u,64>;
+// vec3u arrays also have 16-byte stride. Leave the spare lane zero
+// and do the entire shared-memory reduction on native Metal uint4s.
+var<workgroup> scan:array<vec4u,64>;
 @compute @workgroup_size(64)
 fn compact(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
   let row=id.x/32u;
   var total=vec3u(0u);
   for(var j=lane;j<row/2u*2u;j+=64u){total+=countOneBits(masks[j].xyz);}
-  scan[lane]=total;
+  scan[lane]=vec4u(total,0u);
   workgroupBarrier();
   for(var s=32u;s>0u;s/=2u){
     if(lane<s){scan[lane]+=scan[lane+s];}
@@ -2679,7 +2705,7 @@ fn compact(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
   }
   let bits=masks[row].xyz;
   let bit=1u<<(lane%32u);
-  var base=scan[0];
+  var base=scan[0].xyz;
   if(lane>=32u){base+=countOneBits(masks[row-1u].xyz);}
   let rank=base+countOneBits(bits&vec3u(bit-1u));
   for(var j=0u;j<3u;j++){
@@ -4240,7 +4266,7 @@ async function init(){
   r.drawFur=buffer('strand draws',60,bufUsage.INDIRECT|STORAGE|COPY_SRC);
   const lists=device.createShaderModule({label:'guide culling',code:visibleCoat});
   for(const [entryPoint,bindings] of [['classify',[0,1,2,3,4]],['compact',[4,5,6]]]){
-    tasks.push(device.createComputePipelineAsync({label:entryPoint,layout:'auto',compute:{module:lists,entryPoint}}).then(p=>{
+    tasks.push(compilePipeline({label:entryPoint,layout:'auto',compute:{module:lists,entryPoint}}).then(p=>{
       kernels[entryPoint]=p;
       const slots=[r.view,r.mirrorDepth,r.skin,r.types,r.masks,r.visible,r.drawFur];
       const entries=bindings.map(binding=>({binding,resource:binding===1?slots[1]:{buffer:slots[binding]}}));
@@ -4254,7 +4280,7 @@ async function init(){
     emit:[0,1,10],moveDrops:[0,3,10,11,16],comb:[0,13,14,15]
   };
   for(const [entryPoint,used] of Object.entries(slots)){
-    tasks.push(device.createComputePipelineAsync({label:entryPoint,layout:'auto',compute:{module:gpu,entryPoint}})
+    tasks.push(compilePipeline({label:entryPoint,layout:'auto',compute:{module:gpu,entryPoint}})
       .then(p=>{
         kernels[entryPoint]=p;
         groups[entryPoint]=[0,1].map(i=>{
@@ -4282,20 +4308,20 @@ async function init(){
     const options={layout:drawLayout,vertex:{module,entryPoint:'vs',buffers},
       primitive:{cullMode:key==='actor'||key==='land'?'back':key==='sea'?'front':'none',topology:key==='spray'?'triangle-strip':'triangle-list'},
       depthStencil:{depthWriteEnabled:key!=='spray'&&key!=='locks',depthCompare:'less-equal',format:'depth24plus'}};
-    tasks.push(device.createRenderPipelineAsync({...options,label:key,fragment}).then(p=>pipes[key]=p));
-    if(key==='skin')tasks.push(device.createRenderPipelineAsync({...options,label:'outer coat',
+    tasks.push(compilePipeline({...options,label:key,fragment}).then(p=>pipes[key]=p));
+    if(key==='skin')tasks.push(compilePipeline({...options,label:'outer coat',
       depthStencil:{...options.depthStencil,depthWriteEnabled:false},
       fragment}).then(p=>pipes.outer=p));
-    if(key==='skin')tasks.push(device.createRenderPipelineAsync({...options,label:'submerged coat',
+    if(key==='skin')tasks.push(compilePipeline({...options,label:'submerged coat',
       fragment:{module,entryPoint:'immersionFS',targets:[{format:'rgba16float'}]}}).then(p=>pipes.immersedSkin=p));
-    if(key==='skin')tasks.push(device.createRenderPipelineAsync({...options,label:'mirror coat',
+    if(key==='skin')tasks.push(compilePipeline({...options,label:'mirror coat',
       fragment:{module,entryPoint:'fs',targets:[{format}]}}).then(p=>pipes.mirrorSkin=p));
-    if(key==='actor'||key==='skin')tasks.push(device.createRenderPipelineAsync({...options,label:key+'Depth'})
+    if(key==='actor'||key==='skin')tasks.push(compilePipeline({...options,label:key+'Depth'})
       .then(p=>pipes[key+'Depth']=p));
   }
   r.lensSampler=device.createSampler({minFilter:'linear',magFilter:'linear'});
   const optics=device.createShaderModule({label:'SurfaceDetail 113 / FlightLens',code:opticsCode});
-  tasks.push(device.createRenderPipelineAsync({layout:'auto',label:'camera optics',
+  tasks.push(compilePipeline({layout:'auto',label:'camera optics',
     vertex:{module:optics,entryPoint:'opticsVS'},
     fragment:{module:optics,entryPoint:'opticsFS',targets:[{format}]}}).then(p=>pipes.optics=p));
   const warp=i=>.012*i+Math.sign(i)*pow(max(0,abs(i)-65)/125,4)*118.2;
@@ -5016,7 +5042,7 @@ function fail(error){
   failed=true;ready=playing=false;audioStop();
   canvas.inert=true;
   $('title').hidden=$('loading').hidden=true;
-  $('message').textContent=error.message||String(error);
+  $('message').textContent=gpuMessage(error);
   $('errorTitle').hidden=$('retry').hidden=$('status').hidden=false;
   console.error(error);
 }
