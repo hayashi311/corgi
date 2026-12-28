@@ -597,12 +597,15 @@ function stride(f,i){
     touch(f,!f.rejoin,f.startLift*ease(f.rejoin),.65,0,false);
     return;
   }
-  // Right hind, left hind, left fore, right fore on a level stride.
+  // Side reference: the near hind catches the body while the other
+  // pad is still turned up. It takes roughly three of 17 frames for
+  // that far paw to pass the supporting hock and take the load.
   // Interpolate offsets along the shorter arc when dropping to a trot.
   const fast=d.gallop;
   const clip=boundWeight(d);
   const lead=.11*d.lead*(1-clip);
-  const phase=(d.phase+2+mix([.5,0,0,.5][i],[.39+lead,-.50-lead,-lead,.89+lead][i],fast))%1;
+  const contact=[.39+lead,-.50-lead,-.11-.041*clip,1+.024*clip][i];
+  const phase=(d.phase+2+mix([.5,0,0,.5][i],contact,fast))%1;
   const slide=d.slide;
   // Bring the pad underneath the folded waist before the paw bears
   // weight. Preserve its world position as the pelvis travels over it.
@@ -617,15 +620,17 @@ function stride(f,i){
   const outside=-f.side*d.curve*(1-.79*across);
   // Catch the ground ahead of the shoulder. Leave clearance on a
   // traverse to avoid prying the uphill shoulder off the rib cage.
-  const first=f.front&&i===1;
+  const first=i===1;
+  const boundPlant=[.022,-.035,.068,.058][i];
+  const boundDuty=[.348,.293,.293,.294][i];
   const plant=mix(f.front?.029*free*(1-d.stance)*(1-d.climb):
-    (.066+.017*d.climb)*free*(1-.28*valley-.49*ridge),first?-.035:f.front?.008:i===2?.045:.062,clip);
+    (.066+.017*d.climb)*free*(1-.28*valley-.49*ridge),boundPlant,clip);
   // Keep support under the falling body. Bound stance by the
   // distance a fixed-length limb can travel over a stationary paw.
   const step=d.speed/d.cadence;
   const duty=mix(mix(.48,.213-.043*smooth(3.2,4.8,d.speed),fast)+.106*slide+.397*d.surf+.035*d.climb-.024*d.scramble
     +.089*valley-.048*ridge+.022*outside,
-    min(first?.293:f.front?.365:i===2?.302:.338,(first?.285:f.front?.355:i===2?.294:.328)/max(.1,step)),clip);
+    min(boundDuty,(boundDuty-.008)/max(.1,step)),clip);
   const reach=clamp(.492*step*duty,.018,.132+.049*clip)*(1-.78*d.surf)*
     (1-.18*d.climb-.25*d.scramble-.31*valley-.17*ridge);
   const balance=(f.front?.37*d.descent+.08*d.climb:.49*d.climb-.20*d.descent)
@@ -663,13 +668,18 @@ function stride(f,i){
     const arcKeys=f.front?foreArc:hindArc;
     // The following wrist catches up to the first under the chest.
     // The hocks take longer to uncurl. Both clocks meet at touchdown.
-    const advance=i===0?.187*smooth(0,.28,t)*(1-smooth(.28,.75,t)):
-      i===3?.162*smooth(.03,.34,t)*(1-smooth(.58,.99,t)):0;
-    const clockT=t+advance;
+    const advance=i===0?.213*smooth(0,.199,t)*(1-smooth(.199,.74,t)):
+      i===1?.112*smooth(0,.17,t)*(1-smooth(.17,.48,t)):
+      i===2?.167*smooth(.03,.34,t)*(1-smooth(.60,.97,t)):0;
+    // Let the hocks hang behind the high pelvis through fore support.
+    // The heels then gather beneath the tuck in two separate arcs.
+    const hang=f.front?0:(i===3?.081:.117)*smooth(.54,.74,d.phase)*(1-smooth(.74,.948,d.phase));
+    const clockT=clamp(t+advance-hang);
     const extent=clip?strideSample(arcKeys,clockT,0)*.001:u;
     const length=mix(f.takeoff,reach+plant,mix(u,extent,clip))
       +clip*((first?.064:f.front?.012:.010)*sin(PI*t)**2
-        -(i===2?.055*sin(PI*smooth(0,.67,t)):0))
+        +(f.front?.043*smooth(.32,.56,clockT)*(1-smooth(.75,.95,clockT)):0)
+        -(i===3?.064*sin(PI*smooth(0,.67,t)):0))
       +(1-clip)*free*((1-.24*d.climb-.40*ridge-.27*valley)*arc+sweep+dig);
     // Pass the hind feet outside the folded forefeet instead of through them.
     const pass=f.front?-.029*smooth(0,.11,t)*(1-smooth(.23,.45,t)):
@@ -691,7 +701,11 @@ function stride(f,i){
     if(f.front)f.approach=max(f.approach,clip*smooth(.84,.995,t));
     const liftExtra=(f.front?.32*late:.24*gather)*d.climb+.27*d.scramble*sin(PI*t);
     const carry=sin(PI*t)*(.21*ridge+.055*valley+.115*max(0,-outside));
-    const heelRise=i===2?20*sin(PI*smooth(.18,.58,t)):0;
+    // Hold the following toes forward above the sand; the first
+    // hock unfolds earlier. Roll down into the print on the last beat.
+    const heelRise=i===3?14*sin(PI*smooth(.18,.58,t))+11*sin(PI*smooth(.67,.985,t)):
+      i===2?22*smooth(.40,.67,t)*(1-smooth(.85,.99,t)):
+      (first?27:41)*smooth(.33,.61,clockT)*(1-smooth(.79,.96,clockT));
     const clearance=clip?(strideSample(arcKeys,clockT,1)+heelRise)*.001/pawLift(f):0;
     touch(f,landing,max(0,mix(fold,clearance,clip)+liftExtra+carry),effort,slide,false);
   }else{
@@ -735,8 +749,8 @@ function slopeRun(d,grade,bank,wet,slide,brake){
   const stance=smooth(.014,.157,abs(bank))*smooth(.14,.65,transverse);
   d.stance=mix(d.stance,stance,dt*15);
   d.bankSide=mix(d.bankSide,clamp(bank/.22,-1,1),dt*14);
-  // Switch the leading pair gradually. The lower forepaw meets the
-  // sand before the chest drops, the lower hind paw finishes the push.
+  // Change the leading forepaw on a bank. Leave the hind stagger
+  // intact and lengthen the downhill stance to bear the lateral load.
   d.lead=mix(d.lead,max(0,d.bankSide)*d.stance,dt*6);
   d.climb=mix(d.climb,smooth(.09,.82,grade)*running,dt*5.4);
   d.descent=mix(d.descent,smooth(.09,.73,-grade)*running,dt*9);
@@ -1244,7 +1258,7 @@ function gpuMessage(error,label=''){
   const text=error.message||String(error);
   const metal=/generated metal:/i.test(text);
   if(!label&&!metal)return text;
-  const tag='CORGI 46 / '+(label||'WebGPU');
+  const tag='CORGI 47 / '+(label||'WebGPU');
   const end=text.lastIndexOf(' - error ');
   const reason=metal?(end>=0?text.slice(end+9):''):text;
   const diagnostic=reason.match(/(?:fatal )?error:\s*([^\r\n]+)/i)?.[1]||reason.split(/[\r\n]/)[0];
@@ -3631,7 +3645,8 @@ function animateEars(d,run,accel){
   d.impact*=exp(-dt*32);
   for(const side of [-1,1]){
     const k=side>0?'L':'R';
-    const torque=side*(.55*d.shakeHead+.051*d.gazeRate+.011*d.haunchRate+.11*d.haunch+.025*d.rollRate);
+    const hipEcho=(.011*d.haunchRate+.11*d.haunch)*(1-.46*boundWeight(d));
+    const torque=side*(.55*d.shakeHead+.051*d.gazeRate+hipEcho+.025*d.rollRate);
     const yaw=d['aim'+k];
     const seat=spring('base'+k,.24*d.ears+.16*yaw+.23*torque,64,.8);
     const mid=spring('fold'+k,seat+.28*d.ears+.35*torque,41+side*2,.54);
@@ -3775,21 +3790,30 @@ function torso(d,feet){
   const drive=.5*(load[2]+load[3]),land=.5*(load[0]+load[1]);
   // Transfer some of the weight shift along the entire back. Opposing
   // roll on each stride reads as a twist even with modest hip travel.
-  const lateral=sin(wave+.92);
-  const sway=(-.0068*d.haunch-.0058*power*lateral+.004*d.airflow)*(1-.53*support);
-  const rock=(.034*(load[2]-load[3])+.066*d.haunch+.043*power*sin(wave+1.33))*(1-.55*support);
+  const clip=boundWeight(d);
+  const lateral=sin(wave+.92)*(1-1.85*clip);
+  const sway=(-(.0068-.0015*clip)*d.haunch-.0058*power*lateral+.004*d.airflow)*(1-.53*support);
+  const rock=(.034*(load[2]-load[3])+.066*d.haunch+.043*power*sin(wave+1.33)*(1-2*clip))
+    *(1-.55*support)*(1-.32*clip);
   // The lumbar pivot rises during collection. Both ends swing inward
   // beneath it and open out low over the sand on the extended flight.
   const track=rotate(identity,d.terrainPitch,d.yaw,0);
-  const clip=boundWeight(d);
   const key=i=>clip?strideSample(boundKeys,(d.phase+.5)%1,i,true):0;
   // The camera pans through the reference. Retain relative span and
   // vertical excursion, discarding screen translation and lens scale.
   const speedDrop=.011*smooth(2.54,4.71,d.speed);
+  // The sling yields first. While the forelimbs still support the
+  // chest the lumbar arch tightens and tucks the pelvis underneath.
+  // Retain the arch briefly after the shoulder starts to rise.
+  const catchLoad=clip*clamp(.54*d.sling+.71*land);
+  const springBack=clip*clamp(.68*d.recoil+.47*land);
+  const foldTime=(d.phase+.5)%1;
+  const collect=springBack*smooth(.07,.31,foldTime)*(1-smooth(.37,.60,foldTime));
   const eyeY=.329+.00235*(80-key(0))-speedDrop;
-  const ribY=.174+.00213*(137-key(1))-.44*speedDrop+.82*d.breath.lift;
-  const hipY=.194+.00196*(131-key(2));
-  const span=.001*key(5)-.012,fold=clamp((.344-span)/.083);
+  const ribY=.174+.00213*(137-key(1))-.44*speedDrop+.82*d.breath.lift-.012*catchLoad;
+  const hipY=.194+.00196*(131-key(2))-.006*catchLoad;
+  const span=.001*key(5)-.012-.041*collect;
+  const fold=clamp((.332-span)/.096);
   const pitch=atan2(ribY-hipY,span);
   const anchor=[d.x+s*ahead,d.y+rise,d.z+c*ahead];
   // Retarget in the slope frame, retaining roll, yaw, shift and pad IK.
@@ -3814,9 +3838,9 @@ function torso(d,feet){
   // Let the hindquarters sit into the next push while the paws stay planted.
   const squat=.030*d.climb*(1-smooth(1.45,2.28,d.speed));
   let pelvis=sacrum.sub([sway+d.hipShift-sideShift,-.066-.009*drive+.019*d.push-.021*d.climb*drive-squat,-.146+.004*drive+.011*d.climb*drive],.244*flex-.066*power);
-  const hipZ=-.186+.037*fold;
+  const hipZ=-.186+.037*fold+.036*collect;
   const knee=key(4)*.001;
-  pelvis=fit(pelvis,hipZ,hipY,pitch*.47+.055+4.8*knee);
+  pelvis=fit(pelvis,hipZ,hipY,pitch*.47+.055+4.8*knee+.18*collect);
   // Shift the entire pelvis toward the supporting leg at the break of a
   // steep dune. Both hip sockets stay fixed relative to the sacrum.
   for(let pass=0;pass<2;pass++)for(const f of feet){
@@ -3847,23 +3871,23 @@ function torso(d,feet){
   const yieldHip=mul(track[1],(liftHip*room-flexion)*(1-clip)+stand);
   pelvis=frame(add(pelvis.at(zero),yieldHip),pelvis.B);
   const loin=fit(frame(add(lumbar.at(zero),mul(yieldHip,.38)),lumbar.B),
-    hipZ+.45*span,mix(hipY,ribY,.45)+.009+.001*key(3),.66*pitch);
+    hipZ+.45*span,mix(hipY,ribY,.45)+.009+.001*key(3)+.024*collect,.66*pitch-.07*collect);
   // The low shoulder reaches first. Rotate the rib cage about the spine
   // into the contact, then unload it as the pad pushes away.
   const fore=feet[d.bankSide>0?0:1];
   const takingWeight=fore.down?1-smooth(.01,.083,fore.age):fore.approach;
   const yieldRoll=.15*d.stance*d.bankSide*takingWeight*moving*smooth(.19,.57,abs(d.terrainRoll));
-  const ribRoll=.36*rock+.041*(load[0]-load[1])+yieldRoll+.19*d.shakeChest;
+  const ribRoll=(.36+.12*clip)*rock+.041*(load[0]-load[1])+yieldRoll+.19*d.shakeChest;
   const chest=frame(pivot,rotate(core.B,shoulder,-.48*sway,ribRoll));
   // Hind pressure lifts the brisket before the rear foot leaves the
   // ground. The forequarters take over before the hips swing under.
   const suspend=.004*d.sling+.009*d.recoil-.005*power*flex-.003*power
     +power*(.020*drive-.006*land+.008*d.push)*(1-d.stance);
   const rib=fit(chest.sub([.68*sway+d.chestShift-sideShift,-.091-.007*land+.014*d.ribs-.019*d.dip+.82*d.breath.lift+suspend,.183+.009*d.climb],.078*flex-.043*power),
-    hipZ+span,ribY,.43*pitch-.109*fold+.023);
+    hipZ+span,ribY,.43*pitch-.109*fold+.023-.051*collect);
   const cervical=rib.sub([0,0,-.131]);
   const spine=[pelvis.at([0,.066,.008]),loin.at([0,.075,0]),rib.at([0,.083,0]),cervical.at([0,.117,.188])];
-  return {core,pelvis,lumbar:loin,track,clip,flexion,rib,cervical,spine,drive,land,
+  return {core,pelvis,lumbar:loin,track,clip,collect,catchLoad,flexion,rib,cervical,spine,drive,land,
     neck:neckRig(d,cervical,clip,eyeY)};
 }
 function skeleton(d,feet){
@@ -3876,6 +3900,9 @@ function skeleton(d,feet){
   const gallop=d.go?d.gallop*smooth(1.48,2.39,d.speed):0;
   const drive=gallop*(1-.88*d.slide)*(1-.93*d.surf)*(1-.92*bank);
   const extension=(1-rig.clip)*drive*smooth(.19,.34,d.phase)*(1-smooth(.49,.65,d.phase));
+  // Only the free heels converge behind the body. The independently
+  // timed landings and the compression of each hock remain separate.
+  const trailPair=rig.clip*smooth(.435,.542,d.phase)*(1-smooth(.585,.718,d.phase));
   rig.limbs=feet.map(f=>{
     const front=f.front,s=f.side,parent=front?rib:pelvis;
     let paw=[f.x,f.y+.009,f.z];
@@ -3888,9 +3915,14 @@ function skeleton(d,feet){
     const trail=1-smooth(-.107,.022,swing);
     const gait=drive*(1-.67*d.climb)*(1-.89*d.stance);
     const angle=(.56+(.67+.17*d.climb)*reach-.13*f.load-.18*trail*gait)*(1-.38*brace);
-    const glide=gait*(.021*reach-.017*trail-.005*f.load);
+    // The shoulder blade advances before the paw opens. Carry the
+    // point of the shoulder forward, not just the tip of the paw.
+    const swingT=front&&!f.down&&f.launchPhase!=null&&!f.rejoin&&!d.stop?
+      clamp((f.phase-f.launchPhase)/(1-f.launchPhase)):0;
+    const send=rig.clip*smooth(.20,.54,swingT)*(1-smooth(.76,.995,swingT));
+    const glide=gait*(.021*reach-.017*trail-.005*f.load)+.022*send;
     let blade=front?parent.at([s*(.056+.006*trail*gait-.009*brace),
-      .086-.007*f.load-.012*reach+.018*gait*trail+.015*d.sling,.003-.004*reach+glide]):null;
+      .086-.007*f.load-.012*reach+.018*gait*trail+.015*d.sling+.009*rig.catchLoad-.011*send,.003-.004*reach+glide]):null;
     let root=front?add(blade,vec(parent.B,[0,-.093*cos(angle),.093*sin(angle)]))
                     :parent.at([s*.053,.004,0]);
     if(!front&&!f.down){
@@ -3902,11 +3934,11 @@ function skeleton(d,feet){
       const lift=max(0,rearBend(span,rig.track)-rig.flexion)*(1-rig.clip);
       paw=add(sub(hip,span),mul(axis,lift));
       const free=smooth(.001,.034,f.raise);
-      const paired=extension*free;
+      const paired=(extension+trailPair)*free;
       if(paired>0){
         // The two heels pass behind the rump with a small residual lead.
         const side=s*(1-2*d.lead);
-        const aim=vec(rig.track,[s*.015,-.103-.009*side,-.178-.006*side]);
+        const aim=vec(rig.track,[s*.015,-.103-.009*side-.013*trailPair,-.178-.006*side+.013*trailPair]);
         paw=lerp(paw,add(root,aim),.90*paired);
       }
       // Flex the hock before advancing the stifle. Without this
@@ -3947,13 +3979,21 @@ function skeleton(d,feet){
       const turn=front?-.46*smooth(0,.14,t)*(1-smooth(.41,.68,t)):
         .42*smooth(.46,.78,t)*(1-smooth(.85,1,t));
       limb.toeAngle+=turn*rig.clip;
+      if(!front)limb.toeAngle=mix(limb.toeAngle,-1.03+.09*s,trailPair*smooth(.01,.05,f.raise));
+      if(front){
+        const open=send*smooth(.042,.154,swing);
+        limb.toeAngle=mix(limb.toeAngle,.28,open);
+      }else if(s<0){
+        const padUp=rig.clip*smooth(.53,.73,t)*(1-smooth(.865,.995,t));
+        limb.toeAngle=mix(limb.toeAngle,.34,padUp);
+      }
     }
     return limb;
   });
   return rig;
 }
 function muscles(rig){
-  const {pelvis:socket,lumbar,rib,cervical,spine,drive,land}=rig;
+  const {pelvis:socket,lumbar,rib,cervical,spine,drive,land,collect,catchLoad}=rig;
   // The loin and upper thorax share a broad dorsal line. The
   // abdomen still clears the forelegs during collection.
   const standing=1-smooth(.27,1.92,sim.speed),stride=1-standing;
@@ -3970,7 +4010,7 @@ function muscles(rig){
   // skin spans the loin too. Do not wrap it under the moving pelvis.
   const tilt=atan2(dot(socket.B[2],lumbar.B[1]),dot(socket.B[2],lumbar.B[2]));
   const pelvis=socket.sub(zero,-.68*max(0,tilt)*stride);
-  const rumpHeight=mantle+.008*standing+.006*brace+.013*roundness;
+  const rumpHeight=mantle+.008*standing+.006*brace+.013*roundness-.009*catchLoad;
   const a=pelvis.at([0,rumpHeight,-.019]);
   const arch=dot(sub(lumbar.at(zero),lerp(pelvis.at(zero),rib.at(zero),.5)),lumbar.B[1]);
   const soften=stride*clamp(.43*arch,-.013,.033);
@@ -3982,12 +4022,20 @@ function muscles(rig){
   const {base:neckBase,mid,atlas,head}=rig.neck;
   // One surface from the sacrum to the skull. The dorsal line and
   // brisket have different arc lengths as the head rises and lowers.
-  const withers=add(c,vec(rib.B,[0,.121+.8*lift+.006*stride+.011*sling-.010*roundness,-.034]));
+  const withers=add(c,vec(rib.B,[0,.121+.8*lift+.006*stride+.011*sling-.010*roundness+.031*catchLoad+.017*collect,-.030]));
+  // The sternum descends between the blades. Span the loaded back
+  // with a continuous arc and give the underside a separate tuck.
+  // This keeps the ridge from buckling as the two girdles approach.
   const nape=head.at([0,.057,-.043]);
   const jaw=head.at([0,-.079,.052-.041*stride]);
-  const sternum=cervical.at([0,-.011+.006*stride+.014*roundness,.321-.040*stride-.019*roundness]);
+  const sternum=cervical.at([0,-.011+.006*stride+.014*roundness+.024*catchLoad,.321-.040*stride-.019*roundness-.016*collect]);
   // The ruff folds back towards the brisket in full extension.
-  const chest=lerp(sternum,head.at([0,-.158,.037]),.48-.39*stride+.18*roundness);
+  // Carry the brisket with the shoulders. The thin anterior edge of
+  // each deltoid sits inside the ruff even at full forelimb extension.
+  const sweep=leg=>smooth(.049,.117,dot(sub(leg.root,rib.at(zero)),rib.B[2]))*(1-leg.support);
+  const protract=roundness*.5*(sweep(rig.limbs[0])+sweep(rig.limbs[1]));
+  const throat=lerp(sternum,head.at([0,-.158,.037]),.48-.39*stride+.18*roundness);
+  const chest=add(throat,vec(rib.B,[0,-.017*protract,.022*protract]));
   // Each scapula drives a sliding ridge on the side of the thorax.
   // Deep pectorals bear weight between the elbows, then release.
   const blades=rig.limbs.slice(0,2).map(({blade,root,load},i)=>{
@@ -3999,7 +4047,8 @@ function muscles(rig){
     return {knee,lift:clamp(.006+.24*rise+.006*load,.002,.022),
       glide:clamp(.42*(glide-.051),-.038,.023)};
   });
-  const dorsal=(t,bend)=>add(lerp(withers,nape,t),mul(rib.B[1],-bend*(1-.24*stride)));
+  const dorsal=(t,bend)=>add(lerp(withers,nape,t),
+    mul(rib.B[1],-bend*(1-.24*stride)+.013*catchLoad*sin(PI*t)));
   function section(top,under,width,bone){
     const radius=mul(sub(top,under),.5);
     return [lerp(top,under,.5),width,hypot(...radius),bone,radius];
@@ -4011,26 +4060,37 @@ function muscles(rig){
     .43-.19*sim.push-.09*sim.heave,.12*sim.haunch+.061*sin(12*clock));
   // Tuck the lower rump forward with the femurs, keeping the dorsal
   // line tied to the pelvis. Blend smoothly into the next flank ring.
-  const drawIn=stride*clamp(.58*gather+.55*brace)*(1-.67*roundness);
+  const drawIn=stride*clamp(.58*gather+.55*brace)*(1-.51*roundness);
   const rump=(y,z,w,r,pull)=>{
-    const top=pelvis.at([0,y+r,z]);
-    const under=pelvis.at([0,y-r+.059*pull*drawIn-.011*roundness*pull,z+.047*pull*drawIn]);
+    const top=pelvis.at([0,y+r-.008*pull*catchLoad,z]);
+    const under=pelvis.at([0,y-r+.059*pull*drawIn-.011*roundness*pull,z+.047*pull*drawIn+.021*collect*pull]);
     return section(top,under,w,pelvis);
+  };
+  const croup=pelvis.at([0,rumpHeight+.119+.004*standing,-.019]);
+  const vault=add(b,mul(lumbar.B[1],.106+.012*roundness-.2*soften+.013*catchLoad));
+  const back=(t,ring)=>{
+    const chord=lerp(croup,withers,t);
+    const bow=sub(vault,lerp(croup,withers,.5));
+    const top=add(chord,mul(bow,4*t*(1-t)));
+    const [center,width,depth,bone]=ring;
+    const lower=add(center,mul(bone.B[1],-depth-.022*collect*sin(PI*t)+.012*catchLoad*t));
+    const upper=lerp(add(center,mul(bone.B[1],depth)),top,roundness*.88);
+    return section(upper,lower,width+.006*collect,bone);
   };
   const trunk=[
     [tip.at([0,0,-.033]),.0003,.0003,tip],
     [tip.at([0,0,-.029]),.012,.011,tip],
     [tip.at([0,0,-.017]),.018,.017,tip],
     [pelvis.at([0,.031+mantle+.014*standing,-.116]),.042,.038,pelvis],
-    rump(.011+mantle+.012*standing,-.103,.087,.077+.012*roundness,.60),
-    rump(.007+mantle+.010*standing,-.064,.105,.108+.011*roundness,1),
+    rump(.011+mantle+.012*standing,-.103,.087,.077+.004*roundness,.60),
+    rump(.007+mantle+.010*standing,-.064,.105,.108+.009*roundness,1),
     rump(rumpHeight,-.019,.113+.005*drive-.002*stride,.119+.004*standing,.68),
-    [add(lerp(a,b,.58),mul(lumbar.B[1],.002+.14*soften)),.103+.36*flank+.009*brace,.101+.26*flank-.004*gather,lumbar],
-    [b,.105+flank+.011*brace,.103+.67*flank-.006*gather-.28*soften+.013*roundness,lumbar],
-    [add(lerp(b,c,.47),mul(lumbar.B[1],.006+.25*soften)),.108+.57*lift+.66*flank+.005*brace,.108+.92*flank-.007*stride+.015*roundness,lumbar],
-    section(withers,rib.at([0,-.087-lift+.023*stride+.012*support,.017]),.106+.006*support+1.32*lift,rib),
-    section(dorsal(.22,.011),cervical.at([0,-.082+.025*stride+.013*support,.225-.014*stride]),.108+.89*lift-.004*stride,neckBase),
-    section(dorsal(.425,.012),chest,.109+.48*lift-.014*stride,mid),
+    back(.26,[add(lerp(a,b,.58),mul(lumbar.B[1],.002+.14*soften)),.103+.36*flank+.009*brace,.101+.26*flank-.004*gather,lumbar]),
+    back(.50,[b,.105+flank+.011*brace,.103+.67*flank-.006*gather-.28*soften+.013*roundness,lumbar]),
+    back(.74,[add(lerp(b,c,.47),mul(lumbar.B[1],.006+.25*soften)),.108+.57*lift+.66*flank+.005*brace,.108+.92*flank-.007*stride+.015*roundness,lumbar]),
+    section(withers,rib.at([0,-.087-lift+.023*stride+.012*support+.005*catchLoad,.017]),.106+.006*support+1.32*lift,rib),
+    section(dorsal(.22,.011),cervical.at([0,-.082+.025*stride+.013*support+.010*catchLoad-.016*protract,.225-.014*stride+.020*protract]),.108+.89*lift-.004*stride+.007*protract,neckBase),
+    section(dorsal(.425,.012),chest,.109+.48*lift-.014*stride+.008*protract,mid),
     section(dorsal(.674,.009),lerp(chest,jaw,.58),.108-.009*stride,atlas),
     section(nape,jaw,.098-.009*stride,head),
     section(head.at([0,.038,.003]),head.at([0,-.046,.034]),.058,head)];
@@ -4045,16 +4105,21 @@ function muscles(rig){
     const tension=clamp(.67*load+.43*folded+.18*flex);
     let sections;
     if(front){
-      const elbow=lerp(hinge,lerp(root,joint,.54),.24+.18*standing+.12*folded);
+      const elbow=lerp(hinge,lerp(root,joint,.54),.24+.18*standing+.12*folded-.10*roundness);
+      const bear=roundness*load;
       const wrist=lerp(joint,lerp(elbow,paw,.59),.35*standing);
-      const triceps=at(root,elbow,.42,.004,-.006);
+      const extend=roundness*sweep(leg);
+      // The dorsal blade can slide above the ribs as the chest falls.
+      // Bury the deltoid origin under that ridge throughout the catch.
+      const cap=add(at(blade,root,.28,-.025,-.004),mul(base.B[1],-.014*rig.catchLoad));
+      const triceps=at(root,elbow,.42,.004+.006*roundness-.014*extend,-.006-.013*extend);
       sections=[
-        [at(blade,root,.28,-.021,-.004),.004,.007],
-        [at(blade,root,.64,-.018,-.005),.022,.034],
-        [at(blade,root,.92,.003,-.007),.044,.055],
-        [triceps,.043+.005*tension,.045+.005*load],
-        [at(elbow,wrist,.038,0,0),.032+.002*tension,.033],
-        [at(elbow,wrist,.54,.002,0),.026,.028],
+        [cap,.004,.007],
+        [at(blade,root,.64,-.022,-.005),.022,.034],
+        [at(blade,root,.92,.003-.015*extend,-.007-.019*extend),.044-.005*extend,.055-.007*extend],
+        [triceps,.043+.005*tension+.006*bear,.045+.005*load+.007*roundness+.007*bear],
+        [at(elbow,wrist,.038,.004*bear,0),.032+.002*tension+.004*bear,.033+.006*bear],
+        [at(elbow,wrist,.54,.002,0),.024,.025],
         [at(wrist,paw,.07,.001,.002),.023,.022],
         [at(paw,joint,.14,.001,.004),.025,.023],
         [at(paw,joint,-.29,0,.009),.015,.016]
@@ -4070,14 +4135,17 @@ function muscles(rig){
       // The posterior muscle stays full over the bent stifle. Keep its
       // lower end behind the femur when the heel passes under the hip.
       const heel=at(hinge,joint,.56,.003,-.033-.006*hem-.028*gather);
-      const breech=base.at([s*.057,-.09-.012*folded,-.073+.028*load]);
-      const ham=lerp(heel,breech,(.40+.31*folded)*roundness);
+      // The lower fringe draws from the hip towards the stifle as the
+      // femur folds. Leave the ankle clear on the supporting leg.
+      const swingKnee=clamp(dot(sub(hinge,root),rig.track[2])/.088);
+      const breech=base.at([s*.057,-.078-.005*folded,-.081+.023*load+.035*swingKnee]);
+      const ham=lerp(heel,breech,(.45+.20*folded)*roundness);
       const thigh=(u,v,bulk)=>{
         const fore=lerp(root,knee,u);
         const aft=lerp(origin,ham,v);
-        const center=add(lerp(aft,fore,.52),vec(base.B,[s*.004,.006*hem*v-.021*drawIn*v-.011*roundness*v,-.004*hem*v]));
+        const center=add(lerp(aft,fore,.52),vec(base.B,[s*.004,.006*hem*v-.021*drawIn*v-.004*roundness*v,-.004*hem*v+.009*swingKnee*roundness*v]));
         const depth=dot(sub(fore,aft),base.B[2]);
-        return [center,bulk+.005*tension,clamp(.039+.41*depth,.049,.089)];
+        return [center,bulk+.005*tension,clamp(.039+.41*depth,.049,.089)-.010*roundness*v];
       };
       sections=[
         [at(hip,root,-.46,-.018,.009),.011,.017],
@@ -4085,7 +4153,7 @@ function muscles(rig){
         [at(hip,root,.42,-.001,-.004),.058+.003*tension,.079],
         thigh(.075,.12,.066),
         thigh(.41,.50,.065),
-        thigh(.80,.79,.048+.003*roundness),
+        thigh(.80,.79,.048-.007*roundness),
         [at(hinge,joint,.54,.002,.001),.032+.003*tension,.031],
         [at(joint,hinge,.095,.002,-.003),.025,.028],
         [at(joint,paw,.53,0,0),.022,.023],[paw,.024,.024],
@@ -4180,7 +4248,7 @@ function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings
       const inner=skirt*smooth(.34,.89,-x*side);
       const tuck=hip*smooth(-.37,-.94,y);
       // Tuck the flank up behind the rib cage to clear the passing stifle.
-      const flank=trunk&&!paint?.009*smooth(.19,.35,ratio)*(1-smooth(.36,.56,ratio)):0;
+      const flank=trunk&&!paint?.006*smooth(.19,.35,ratio)*(1-smooth(.36,.56,ratio)):0;
       // The skin above the moving blade rises on that side. Neck
       // tension widens the shorter side continuously into the cheek.
       const blade=blades?smooth(.51,.68,ratio)*(1-smooth(.74,.88,ratio))*
@@ -4209,8 +4277,8 @@ function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings
       }
       // The cream throat rolls around the front of the shoulders and
       // narrows below the jaw. Two shallow folds follow the ruff.
-      const bib=trunk?smooth(.707,.837,ratio+.013*sin(6*theta))*
-        smooth(-.49,-.88,y+.034*sin(theta*10+ratio*15)):0;
+      const bib=trunk?smooth(.585,.759,ratio+.013*sin(6*theta))*
+        smooth(-.34,-.70,y+.034*sin(theta*10+ratio*15)):0;
       const fan=trunk&&!paint?smooth(.89,.25,y)*smooth(.57,.70,ratio)*(1-smooth(1.,1.14,ratio)):0;
       const line=ratio+.114*y+.006*sin(9*theta);
       const folds=fan*(exp(-(((line-.774)/.042)**2))+.78*exp(-(((line-.923)/.042)**2)));
@@ -4220,10 +4288,10 @@ function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings
       // the thigh, with a warmer fringe at the edge of the saddle.
       const scallop=.012*sin(theta*7+side)+.007*cos(17*theta+ratio*4);
       const fans=hip*(1-smooth(.075,.2,ratio))*(.37+.63*smooth(.05,.75,abs(x)));
-      const ventral=.67*smooth(-.43,-.98,y+.032*sin(theta*6+ratio*8))*
+      const ventral=.79*smooth(-.38,-.92,y+.032*sin(theta*6+ratio*8))*
         smooth(.29,.45,ratio)*(1-smooth(.73,.89,ratio));
       const pants=trunk?max(ventral,smooth(-.66+1.65*fans,-1.01+1.29*fans,y)):
-        front?smooth(.432,.596,ratio-.053*x*side+.045*y+scallop):smooth(-.144,.158,ratio-.252-.159*y-.037*x*side+scallop);
+        front?smooth(.364,.52,ratio-.053*x*side+.045*y+scallop):smooth(-.144,.158,ratio-.252-.159*y-.037*x*side+scallop);
       // Warm tan over the outside of the thigh; the cream feathers
       // roll inward, and white returns in a short sock above the paw.
       const ginger=breeches?smooth(.09,.24,ratio)*(1-smooth(.618,.794,ratio))*
@@ -4237,7 +4305,7 @@ function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings
       const fleck=trunk&&!paint&&y>.86?smooth(1.28,.29,
         ((x-.07+.023*sin(10*theta))/.19)**2+((ratio-.817+.023*x)/.034)**2):0;
       const light=clamp(max(underTail,.89*fleck,max(bib,pants)*(1-tip)*(1-.88*ginger))+
-        .32*folds-.19*fan*smooth(-.94,-.66,y));
+        .32*folds-.16*fan*smooth(-.75,-.4,y));
       const sable=trunk?smooth(.25,.87,y)*(.48+.29*cos(theta*5+ratio*13)+.14*sin(theta*11)):0;
       // Keep the short back coat distinct while the ribs and belly
       // have a softer grain. Blend in anatomical space, independent of view.
@@ -4443,9 +4511,9 @@ function corgi(){
     const pitch=mix(.58*d.pitch,d.terrainPitch,support)+toeAngle;
     const foot=frame(add(paw,[0,-.010*support,0]),rotate(identity,pitch,d.yaw+.089*s*support,d.terrainRoll*support));
     // Rounded metacarpals flatten into four toes at ground contact.
-    const pawRings=[[-.031,.001,.001,.001],[-.021,-.002,.021,.021],
-      [.001,.001,.027,.023],[.023,-.005,.032,.025],
-      [.039,-.008,.031,.022],[.051,-.012,.025,.016],[.058,-.015,.0002,.0002]];
+    const pawRings=[[-.029,.001,.001,.001],[-.019,-.002,.020,.019],
+      [.001,.001,.026,.022],[.021,-.005,.030,.023],
+      [.036,-.008,.029,.020],[.047,-.012,.023,.015],[.054,-.015,.0002,.0002]];
     loft(pawRings.map(([z,y,x,r])=>[foot.at([0,y,z]),x,r,foot]),true,40,2,false,0,
       (o,h,x,y,u,v,k)=>{
         const toes=smooth(2.7,4.37,h)*(1-smooth(5,6,h));
@@ -4453,7 +4521,7 @@ function corgi(){
         // weight-bearing area, with short cream fur down between the pads.
         const sole=smooth(.26,.82,-v);
         // The outer toes turn in towards the shorter end of the paw.
-        const gap=pow(.5+.5*cos(405*x),3)*toes*(1-smooth(.024,.03,abs(x)));
+        const gap=pow(.5+.5*cos(438*x),3)*toes*(1-smooth(.024,.03,abs(x)));
         const palm=1-smooth(.44,1,(u/.64)**2+((h-2.12)/1.16)**2);
         const digits=smooth(3.03,3.71,h)*(1-smooth(4.4,4.96,h))*(1-gap);
         const cushion=sole*max(palm,digits);
@@ -4465,7 +4533,7 @@ function corgi(){
       });
     for(const toe of [-1.5,-.5,.5,1.5]){
       const outer=abs(toe)-.5;
-      foot.part([.015*toe,-.0185,.056-.009*outer],[.002,.0021,.0054],
+      foot.part([.014*toe,-.0185,.052-.009*outer],[.002,.0021,.0054],
         [.56,.431,.34],14,-.47,.085*toe);
     }
   }
