@@ -2476,7 +2476,9 @@ ${coatFlow}
   clip=select(project(pos),lightClip(pos),view.depthPass==1u);
   // Paw coordinates remain local to the foot as it rolls over the toes.
   var sole=vec3f(0.);
-  if(in_grain.w==5.){sole.z=-1.;}
+  if(in_grain.w==5.){
+    sole.z=select(-1.,-smoothstep(84.,96.,in_cellUV.y),in_cellUV.y>=85.);
+  }
   if(in_grain.w>=6.){
     let a=in_cellUV.x*(6.2831853/40.);
     sole=vec3f(cos(a),-sin(a),in_grain.w-5.);
@@ -2558,8 +2560,9 @@ fn shadeCoat(data:Output)->vec4f {
     // broad sky above and warm sand below, with a grazing cool fill.
     let sky=smoothstep(-.79,.87,n.y+.31*n.x);
     let fill=mix(vec3f(.69,.645,.624),vec3f(1.18,1.183,1.21),sky);
-    rgb*=fill;
-    rgb+=vec3f(.051,.062,.073)*rim*rim*(.23+.77*sky);
+    let neck=mix(vec3f(.745,.693,.67),vec3f(1.105,1.126,1.151),smoothstep(-.85,.76,n.y));
+    rgb*=mix(neck,fill,-data.sole.z);
+    rgb+=vec3f(.051,.062,.073)*rim*rim*(.23+.77*sky)*(-data.sole.z);
   }
   if(data.sole.y>.24){
     let pattern=padPattern(data.sole,st.y*.5);
@@ -2833,7 +2836,7 @@ fn sprayProfile(kind:f32,size:f32,depth:f32,seed:f32)->vec3f{
 // A screen-space test per patch, before expanding any strands. A bit
 // mask per 32 roots preserves the original alpha blending order even
 // when workgroups finish in a different order from one frame to the next.
-const maxGuides=17472,guideBytes=maxGuides*4;
+const maxGuides=16512,guideBytes=maxGuides*4;
 const visibleCoat=viewUniform+`
 @group(0) @binding(1) var hideDepth:texture_depth_2d;
 @group(0) @binding(2) var<storage,read> surface:array<f32>;
@@ -3263,7 +3266,7 @@ fn pose(@builtin(global_invocation_id) id:vec3u){
     x+=u*pec;
     y-=.83*pec;
     z+=.54*pec;
-    z+=r.prick[side]*max(0.,glide)-.036*knee*min(0.,glide);
+    z+=r.prick[side]*max(0.,glide)-.023*knee*min(0.,glide);
     x+=u*(r.tension[side]*max(0.,fan)-(.012+.006*knee)*min(0.,fan));
   }else if(region==5.){
     // Negative sentinel for the temple, positive or zero for the orbit.
@@ -3288,15 +3291,81 @@ fn pose(@builtin(global_invocation_id) id:vec3u){
 @group(0) @binding(19) var<storage,read> neighbours:array<vec4u>;
 @group(0) @binding(20) var<storage,read_write> dermis:array<f32>;
 fn muscle3(k:u32)->vec3f{return vec3f(muscle[k],muscle[k+1u],muscle[k+2u]);}
+// Each invocation owns one transitional vertex. Both endpoints are
+// outside this pass, so no invocation reads a neighbour being deformed.
+@group(0) @binding(28) var<storage,read> joins:array<vec4u>;
+@compute @workgroup_size(64)
+fn bridge(@builtin(global_invocation_id) id:vec3u){
+  if(id.x>=arrayLength(&joins)){return;}
+  let m=joins[id.x];let k=m.x*22u;
+  let ankle=(m.w&65536u)!=0u;let width=m.w>>24u;
+  let a=m.z&65535u;let b=select(a+1u,a+1u-width,(m.w&131072u)!=0u);
+  let uv=vec2f(f32((m.z>>16u)&255u),f32(m.z>>24u))/255.;
+  let surface=mix(mix(muscle3(a*22u),muscle3(b*22u),uv.x),
+    mix(muscle3((a+width)*22u),muscle3((b+width)*22u),uv.x),uv.y);
+  let p1=muscle3(m.y*22u);
+  let t=f32(((m.w>>8u)&255u)+1u)/f32((m.w&255u)+1u);
+  let orig=muscle3(k);
+  let axis=muscle3(k+15u);
+  let side=anatomy[m.x].w;
+  let outside=anatomy[m.x].x*side;
+  let bulk=smoothstep(-.6,.66,outside);
+  // The outside of the deltoid or haunch stays convex while the
+  // armpit or groin folds in against the rib cage.
+  let wrap=axis*side*(select(.020,.018,muscle[k+18u]==0.)*bulk*sin(t*3.14159));
+  let limb=mix(p1,orig,max(bulk,smoothstep(.58,.96,t)));
+  var p=mix(surface+wrap,limb,smoothstep(.073,.98,t));
+  if(ankle){
+    p=mix(surface,mix(p1,orig,.49),smoothstep(.0,1.,t));
+  }else if(muscle[k+18u]==4.){
+    p=mix(surface,orig,smoothstep(.23,.985,t));
+  }
+  muscle[k]=p.x;muscle[k+1u]=p.y;muscle[k+2u]=p.z;
+}
+// Round creases in the moving surface before inertial skin motion.
+// Use the not-yet-populated dermis as scratch and commit in a separate
+// dispatch, so the filter never consumes a partly updated neighbour.
+@group(0) @binding(29) var<storage,read> fans:array<u32>;
+@compute @workgroup_size(64)
+fn fair(@builtin(global_invocation_id) id:vec3u){
+  let i=fans[${maxGuides}u+id.x];if(i==0u){return;}
+  let entry=fans[i];let start=entry&65535u;let count=(entry>>16u)&255u;
+  let k=i*22u;let p=muscle3(k);
+  var change=vec3f(0.);
+  for(var j=0u;j<count;j++){
+    change+=muscle3(22u*fans[start+j])-p;
+  }
+  let point=p+change*(f32(entry>>24u)/(255.*f32(count)));
+  dermis[k]=point.x;dermis[k+1u]=point.y;dermis[k+2u]=point.z;
+}
+@compute @workgroup_size(64)
+fn settle(@builtin(global_invocation_id) id:vec3u){
+  let i=fans[${maxGuides}u+id.x];if(i==0u){return;}
+  let k=i*22u;
+  muscle[k]=dermis[k];muscle[k+1u]=dermis[k+1u];muscle[k+2u]=dermis[k+2u];
+}
 @compute @workgroup_size(64)
 fn drape(@builtin(global_invocation_id) id:vec3u){
   let i=id.x;if(i>=u32(sim.timing.w)){return;}
   let k=22u*i;
   let p=muscle3(k)-sim.dog.xyz;var n=muscle3(k+3u);
   let adj=neighbours[i]*22u;
-  let area=cross(muscle3(adj.y)-muscle3(adj.x),muscle3(adj.w)-muscle3(adj.z));
+  let fan=fans[i];
+  var area=vec3f(0.);
+  if(fan!=0u){
+    let start=fan&65535u;let count=(fan>>16u)&255u;
+    let centre=muscle3(k);
+    var a=muscle3(22u*fans[start+count-1u])-centre;
+    for(var j=0u;j<count;j++){
+      let b=muscle3(22u*fans[start+j])-centre;
+      area+=cross(a,b);a=b;
+    }
+  }else{
+    area=cross(muscle3(adj.y)-muscle3(adj.x),muscle3(adj.w)-muscle3(adj.z));
+    if(dot(area,n)<0.){area=-area;}
+  }
   let len=length(area);
-  if(len>1e-7){n=select(-area,area,dot(area,n)>0.)/len;}
+  if(len>1e-7){n=area/len;}
   muscle[k+3u]=n.x;muscle[k+4u]=n.y;muscle[k+5u]=n.z;
   let region=u32(muscle[k+18u]);let h=anatomy[i].z;
   // Attach at the skull, paws, tail tip and thin ends of the limb.
@@ -3338,7 +3407,7 @@ fn formSkin(@builtin(global_invocation_id) id:vec3u){
     let c=skinPoint(adj.z)-p;let d=skinPoint(adj.w)-p;
     let area=cross(b-a,d-c);
     let len=length(area);
-    if(len>1e-7){n=select(-area,area,dot(area,n)>0.)/len;}
+    if(len>1e-7&&fans[i]==0u){n=select(-area,area,dot(area,n)>0.)/len;}
     // The same four neighbours give a local horizon for soft folds
     // moving around the blades and thighs. Only concavities occlude.
     let relief=dot(a+b,n)/max(.004,length(a-b))+dot(c+d,n)/max(.004,length(c-d));
@@ -3349,20 +3418,8 @@ fn formSkin(@builtin(global_invocation_id) id:vec3u){
   for(var j=6u;j<22u;j++){dermis[k+j]=muscle[k+j];}
   let part=muscle[k+18u];
   if(part==1.||part==0.||part==3.){
-    // Blend the upper limb normals into the coat over the rib and
-    // hip. Preserve the distal joint normals as they leave the body.
-    if(part!=1.){
-      let frameX=muscle3(k+15u);
-      let forward=muscle3(k+6u);
-      let lateral=dot(n,frameX);
-      let side=anatomy[i].w;
-      let t=anatomy[i].z;
-      let distal=select(1.-smoothstep(.41,.71,t),1.-smoothstep(.365,.60,t),part==3.);
-      let along=side*frameX-cross(forward,frameX)*(.10+.84*t);
-      let blend=smoothstep(.07,.61,side*lateral)*distal;
-      n=normalize(mix(n,normalize(along),.61*blend));
-      dermis[k+3u]=n.x;dermis[k+4u]=n.y;dermis[k+5u]=n.z;
-    }
+    // The normals already span the shoulder and haunch. Tilting just
+    // the leg normals towards a bone here would reveal the old seam.
     let sky=smoothstep(-.85,.76,n.y);
     let light=mix(vec3f(.745,.693,.67),vec3f(1.105,1.126,1.151),sky)*(1.-.178*valley);
     for(var j=0u;j<3u;j++){dermis[k+9u+j]=muscle[k+9u+j]*light[j];}
@@ -3420,8 +3477,9 @@ fn comb(@builtin(global_invocation_id) id:vec3u){
   }
   else if(region==4){
     // Fine hairs inside the pinna curl inwards from the two rims.
-    local=vec3f(-1.33*u*smoothstep(.12,.72,v),1.,.04);
-    loft=.085;
+    let curl=smoothstep(.01,.32,t);
+    local=mix(vec3f(.83*leg,-.78,-1.24),vec3f(-1.33*u*smoothstep(.12,.72,v),1.,.04),curl);
+    loft=mix(.39,.085,curl);
   }
   else if(region==5){
     // Fade the short facial coat into the longer nape behind the ears.
@@ -3440,6 +3498,22 @@ fn comb(@builtin(global_invocation_id) id:vec3u){
     local.y-=.59*lower;
     local.z+=.22*lower;
     loft=.035+.31*nape+.28*(1.-smoothstep(.4,.55,t))*(1.-smoothstep(-.62,.07,v));
+    if(leg>0.){
+      let mantle=1.-smoothstep(.14286,.36,t);
+      let crown=smoothstep(-.28,.93,v);
+      local=mix(local,vec3f(.76*u,-1.17+1.04*crown,-.53-.83*crown),mantle);
+      loft=mix(loft,.49,mantle);
+    }
+  }
+  if(region==0||region==3){
+    // Carry the saddle flow over the muscle before turning down the leg.
+    let hip=region==3;
+    let root=1.-smoothstep(0.,.34,t);
+    let crown=smoothstep(-.28,.93,n.y);
+    let sidewall=dot(x,n);
+    let flank=vec3f(sidewall*select(.56,.74,hip),-1.2+1.05*crown,-.51-.84*crown);
+    local=mix(local,flank,root);
+    loft=mix(loft,select(.34,.47,hip),root);
   }
   let brush=x*local.x+cross(z,x)*local.y+z*local.z;
   let tuft=skin[base+19u];
@@ -4080,8 +4154,10 @@ function muscles(rig){
   // The sternum descends between the blades. Span the loaded back
   // with a continuous arc and give the underside a separate tuck.
   // This keeps the ridge from buckling as the two girdles approach.
-  const nape=head.at([0,.059,-.068]);
-  const jaw=head.at([0,-.081,.015-.012*stride]);
+  // One continuous tube turns through the neck. Its dorsal rail has
+  // farther to travel than the throat, which tucks in under the chin.
+  const nape=head.at([0,.060,-.069]);
+  const jaw=head.at([0,-.096,.011]);
   // Suspend the sternum below the axial skeleton. It moves back as
   // the scapulae load, leaving room between jaw and breastbone.
   const sternum=thoracic.at([0,-.103+.011*stride+.018*roundness+.022*catchLoad,
@@ -4106,7 +4182,7 @@ function muscles(rig){
     // fold around the leading upper arm on that side only.
     const pec=.004+.006*load+.013*smooth(-.044,.049,swing);
     return {knee,pec,lift:clamp(.006+.24*rise+.006*load,.002,.022),
-      glide:clamp(.42*(glide-.051),-.038,.023)};
+      glide:clamp(.36*(glide-.051),-.029,.019)};
   });
   const dorsal=(t,bend)=>add(lerp(withers,nape,t),
     vec(rib.B,[0,-bend*(1-.24*stride)+.013*catchLoad*sin(PI*t),-.009*standing*sin(PI*t)]));
@@ -4128,16 +4204,21 @@ function muscles(rig){
     return section(top,under,w,pelvis);
   };
   const croup=pelvis.at([0,rumpHeight+.119+.004*standing,-.019]);
-  const vault=add(b,mul(lumbar.B[1],.106+.012*roundness-.2*soften+.013*catchLoad));
+  const vault=add(b,mul(lumbar.B[1],.108+.012*roundness-.2*soften+.013*catchLoad));
   const back=(t,ring)=>{
     const chord=lerp(croup,withers,t);
     const bow=sub(vault,lerp(croup,withers,.5));
     const top=add(chord,mul(bow,4*t*(1-t)));
     const [center,width,depth,bone]=ring;
-    const lower=add(center,mul(bone.B[1],-depth-.022*collect*sin(PI*t)+.012*catchLoad*t));
+    const lower=add(center,mul(bone.B[1],-depth-.013*collect*sin(PI*t)+.012*catchLoad*t));
     const topLine=lerp(top,add(chord,mul(bow,.33*t*(1-t))),standing);
     const upper=lerp(add(center,mul(bone.B[1],depth)),topLine,.88*(roundness+standing));
-    return section(upper,lower,width+.006*collect,bone);
+    // Narrow the abdominal wall behind the final rib. Bring it back
+    // under the spine on collection, while the brisket stays deep.
+    const loin=exp(-(((t-.29)/.245)**2));
+    const spring=sin(PI*t)*(.001+.004*standing);
+    return section(upper,add(lower,mul(bone.B[1],loin*(.012+.006*gather)-spring)),
+      width+.006*collect-.011*loin+.004*t,bone);
   };
   const trunk=[
     [tip.at([0,0,-.033]),.0003,.0003,tip],
@@ -4151,11 +4232,10 @@ function muscles(rig){
     back(.50,[b,.105+flank+.011*brace,.103+.67*flank-.006*gather-.28*soften+.013*roundness,lumbar]),
     back(.74,[add(lerp(b,c,.47),mul(lumbar.B[1],.006+.25*soften)),.108+.57*lift+.66*flank+.005*brace,.108+.92*flank-.007*stride+.015*roundness,lumbar]),
     section(withers,thoracic.at([0,-.177-lift+.033*stride+.011*support+.005*catchLoad,.009]),.101+.003*support+1.32*lift,rib),
-    section(dorsal(.22,.011),thoracic.at([0,-.156+.022*stride+.013*support+.008*catchLoad-.011*protract,.070-.012*stride+.015*protract]),.104+.89*lift-.013*stride+.004*protract,neckBase),
-    section(dorsal(.425,.012),chest,.104+.48*lift-.010*stride+.006*protract,mid),
-    section(dorsal(.674,.009),lerp(chest,jaw,.55),.105-.007*stride,atlas),
-    section(nape,jaw,.098-.004*stride,head),
-    section(head.at([0,.038,.003]),head.at([0,-.046,.034]),.058,head)];
+    section(dorsal(.22,.006),thoracic.at([0,-.156+.022*stride+.013*support+.008*catchLoad-.011*protract,.070-.012*stride+.015*protract]),.104+.89*lift-.013*stride+.004*protract,neckBase),
+    section(dorsal(.425,.005),chest,.104+.48*lift-.010*stride+.006*protract,mid),
+    section(dorsal(.695,.000),lerp(chest,jaw,.55),.098-.004*stride,atlas),
+    section(nape,jaw,.096,head)];
   loft(trunk,true,64,6,false,0,null,3,false,blades);
   for(const leg of rig.limbs){
     const {front,root,hinge,joint,paw,load,blade,flex,s}=leg;
@@ -4171,11 +4251,10 @@ function muscles(rig){
       const bear=roundness*load;
       const wrist=lerp(joint,lerp(elbow,paw,.59),.35*standing);
       const extend=roundness*sweep(leg);
-      // The dorsal blade can slide above the ribs as the chest falls.
-      // Bury the deltoid origin under that ridge throughout the catch.
+      // The deltoid slides with the scapula as the chest falls.
       const cap=add(at(blade,root,.28,-.028,-.004),mul(base.B[1],-.004-.022*rig.catchLoad));
       // The pectoral edge rolls underneath the humerus. Use a long
-      // overlapping fan from the blade into the elbow, with a soft
+      // continuous fan from the blade into the elbow, with a soft
       // inside fold on the deeply flexed arm.
       const triceps=at(root,elbow,.42,-.004-.009*extend,-.007-.014*extend);
       const lower=at(elbow,wrist,.07,-.006*folded,-.002);
@@ -4232,6 +4311,178 @@ function muscles(rig){
 const anatomy=new Float32Array(maxGuides*4);
 const skinStride=22,skinData=new Float32Array(maxGuides*skinStride),skinIndex=[];
 const featherRanges=[],coatPatches=[],skinLinks=new Uint32Array(maxGuides*4);
+// Continue the final neck strip into the first skull row without
+// a duplicate ring, even though the two grids are not contiguous.
+function stitchBands(a,b){
+  if(a.columns!==b.columns)throw Error('Mismatched skin bands');
+  const first=a.start+a.count;
+  for(let k=0;k<a.columns;k++){
+    skinLinks[4*(first+k)+3]=b.start+k;
+    skinLinks[4*(b.start+k)+2]=first+k;
+  }
+  a.count+=a.columns;
+}
+// Open the hide at each joint, remapping the perimeter to the limb or
+// ear circumference. The perimeter belongs to both surfaces. No caps,
+// buried roots or coincident vertices at the moving junctions.
+const skinCut=new Set(),junctionIndices=[],joins=[];
+function branchSkin(parent,branch,u,v,w,h,depth,kind,twist=0){
+  const ankle=kind==='ankle',ear=kind==='ear',flip=ear||ankle;
+  const cols=parent.columns;
+  const rim=[],at=(x,y)=>parent.start+(v+y)*cols+(u+(flip?w-x:x)+cols)%cols;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)skinCut.add(at(flip?x+1:x,y));
+  for(let y=0;y<h;y++)rim.push(at(w,y));
+  for(let x=w;x>0;x--)rim.push(at(x,h));
+  for(let y=h;y>0;y--)rim.push(at(0,y));
+  for(let x=0;x<w;x++)rim.push(at(x,0));
+  rim.push(...rim.splice(0,round(h/2)+twist));
+  const n=rim.length,c=branch.columns,start=branch.start+(ankle?branch.count:0);
+  const dir=ankle?-c:c;
+  // The arc facing the last rib travels farthest when the loin
+  // straightens. Spend more columns there than on the inside fold.
+  const arc=[0];
+  for(let j=0;j<n;j++){
+    const row=(rim[j]+rim[(j+1)%n]-2*parent.start)/(2*cols);
+    const axial=abs(rim[j]-rim[(j+1)%n])===cols;
+    const stretch=kind==='hip'?smooth(33,39,row):smooth(61,56,row);
+    const weight=ankle||ear?1:axial?1.03+.99*stretch:.77;
+    arc.push(arc[j]+weight);
+  }
+  const connect=(a,b,c)=>flip?junctionIndices.push(a,c,b):junctionIndices.push(a,b,c);
+  // Merge two cyclic edge lists by arc fraction, even at different resolutions.
+  for(let i=0,j=0;i<n||j<c;){
+    const a=rim[i%n],b=start+j%c;
+    if(j===c||i<n&&(arc[i]+arc[i+1])*c<=(2*j+1)*arc[n]){connect(a,rim[(i+1)%n],b);i++}
+    else{connect(a,start+(j+1)%c,b);j++}
+  }
+  for(let k=0;k<c;k++){
+    const distance=k*arc[n]/c;
+    const edge=arc.findIndex(t=>t>distance)-1;
+    const blend=(distance-arc[edge])/(arc[edge+1]-arc[edge]);
+    const a=rim[edge],b=rim[(edge+1)%n];
+    skinLinks[4*(start+k)+(ankle?3:2)]=rim[(edge+round(blend))%n];
+    for(let j=0;j<depth;j++){
+      const i=start+j*dir+k;
+      // Contract the strip along the parent surface before it rolls off
+      // onto the limb. Keep the skin sliding with the rib/hip underneath.
+      const t=(j+1)/(depth+1),side=anatomy[4*i+3];
+      const ax=(a-parent.start)%cols,az=floor((a-parent.start)/cols);
+      const across=ax+blend*((b-a+cols+1)%cols-1);
+      const row=az+blend*(floor((b-parent.start)/cols)-az);
+      const mid=u+w*(.5-(ankle?0:.12*side));
+      const x=mix(across,mid+cols*round((ax-mid)/cols),t*.91);
+      const y=mix(row,v+h*.52,t*.91);
+      const corner=parent.start+cols*floor(y)+((cols+floor(x))%cols);
+      const uv=round(255*(x-floor(x)))|(round(255*(y-floor(y)))<<8);
+      // Pack one vec4u per root. The last word stores depth, ring,
+      // ankle/wrap flags and the stride of the source surface.
+      const wrap=(corner-parent.start)%cols===cols-1;
+      const flags=Number(ankle)+2*Number(wrap);
+      joins.push(i,start+depth*dir+k,corner|(uv<<16),depth|(j<<8)|(flags<<16)|(cols<<24));
+      const weight=smooth(0,.74,t);
+      for(let l=9;l<=12;l++){
+        const root=mix(skinData[skinStride*a+l],skinData[skinStride*b+l],blend);
+        const p=skinStride*i+l;
+        skinData[p]=mix(root,skinData[p],weight);
+      }
+    }
+  }
+}
+// One side: 30 roots per limb row at shoulder, hip and both ankles,
+// plus 36 per ear row. Allocate once before the first pose.
+const joinCapacity=2*(30*(16+19+5+6)+36*6);
+function indexCoat(){
+  // Pairs are ordered left/right, as in the skeleton and paw solver.
+  const p=coatPatches;
+  const trunk=p[0],fore=p.slice(1,3),hind=p.slice(3,5);
+  const paws=p.slice(5,9),head=p[9],ears=p.slice(10,12);
+  for(let i=0;i<2;i++){
+    branchSkin(trunk,fore[i],i?-12:30,56,14,13,16,'shoulder');
+    branchSkin(trunk,hind[i],i?-12:31,25,13,17,19,'hip');
+    branchSkin(head,ears[i],i?2:21,1,9,8,6,'ear',i?-2:2);
+    branchSkin(paws[i],fore[i],2,1,16,5,5,'ankle');
+    branchSkin(paws[2+i],hind[i],2,1,16,5,6,'ankle');
+  }
+  if(joins.length!==4*joinCapacity)throw Error('Unexpected skin topology');
+  for(const {start,count} of coatPatches)for(let i=start;i<start+count;i++){
+    if(skinCut.has(i))continue;
+    const right=skinLinks[4*i+1],next=skinLinks[4*i+3];
+    if(skinData[start*skinStride+18]===4)
+      skinIndex.push(i,next,right,next,skinLinks[4*next+1],right);
+    else skinIndex.push(i,right,next,next,right,skinLinks[4*next+1]);
+  }
+  skinIndex.push(...junctionIndices);
+  // Close the tiny terminal loops. Start and end have opposite winding,
+  // as do the ears, which grow upwards along a reversed local axis.
+  function cap(band,last,reverse=last){
+    const a=band.start+(last?band.count:0);
+    for(let k=1;k<band.columns-1;k++){
+      if(reverse)skinIndex.push(a,a+k,a+k+1);
+      else skinIndex.push(a,a+k+1,a+k);
+    }
+  }
+  cap(trunk,false);cap(head,true);
+  for(const foot of paws){cap(foot,false);cap(foot,true);}
+  for(const ear of ears)cap(ear,true,false);
+}
+// Order the actual triangle fans around the bends once at bind time.
+// The regular coat quads remain useful for sampling follicles, but a
+// four-point grid stencil would see the old buried rows at a junction.
+const fanWords=65536;
+let fanCount=0;
+function skinFans(){
+  const graph=new Map();
+  for(let i=0;i<skinIndex.length;i+=3){
+    for(let j=0;j<3;j++){
+      const key=skinIndex[i+j];
+      if(!graph.has(key))graph.set(key,new Map());
+      graph.get(key).set(skinIndex[i+(j+1)%3],skinIndex[i+(j+2)%3]);
+    }
+  }
+  const weights=new Map();
+  for(let i=0;i<joins.length;i+=4)weights.set(joins[i],.54);
+  for(const i of junctionIndices)weights.set(i,.81);
+  // The poll and throat turn away from the withers on this ring.
+  const band=coatPatches[9];
+  for(let k=0;k<band.columns;k++)weights.set(band.start+k,.61);
+  for(const strength of [.43,.18]){
+    for(const i of [...weights.keys()])for(const j of graph.get(i).keys())
+      if(!weights.has(j))weights.set(j,strength);
+  }
+  // Pigment and follicle length diffuse across the same edges once,
+  // in the rest pose. Do not blur the blaze, eyes or paw cushions.
+  const dye=skinData.slice();
+  for(let pass=0;pass<3;pass++){
+    for(const [i,strength] of weights){
+      const k=skinStride*i,fan=graph.get(i);
+      if(skinData[k+18]>=6)continue;
+      for(let h=9;h<=12;h++){
+        let sum=0;
+        for(const j of fan.keys())sum+=skinData[skinStride*j+h];
+        dye[k+h]=mix(skinData[k+h],sum/fan.size,strength);
+      }
+    }
+    skinData.set(dye);
+  }
+  fanCount=weights.size;
+  const data=new Uint32Array(fanWords);
+  // Vertex zero is the tail tip, outside the work list. Zero padding
+  // up to a whole workgroup is ignored by both compute passes.
+  let cursor=maxGuides+Math.ceil(fanCount/64)*64,index=maxGuides;
+  for(const [i,strength] of weights){
+    const fan=graph.get(i);
+    if(fan.size>255||cursor+fan.size>fanWords)throw Error('Skin fan overflow');
+    data[index++]=i;data[i]=cursor|(fan.size<<16)|(round(strength*255)<<24);
+    const first=fan.keys().next().value;
+    let j=first;
+    for(let n=0;n<fan.size;n++){
+      if(j===undefined||(n&&j===first))throw Error('Open skin fan '+i);
+      data[cursor++]=j;j=fan.get(j);
+    }
+    if(j!==first)throw Error('Split skin fan '+i);
+  }
+  return data.subarray(0,cursor);
+}
 let skinCount=0,skinBuilt=false;
 // Bind pose in ring-local space. Pigment, follicle positions, grooves and
 // expression weights stay attached to the same vertices through every pose.
@@ -4255,9 +4506,13 @@ function poseRow(C,X,Y,Z,rx,ry,blades,face,ear){
     r[k+24]=sim.prickR;r[k+25]=sim.prickL;r[k+26]=-1;
   }
 }
-function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings=0,face=false,blades=null,ear=null){
+function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings=0,face=false,blades=null,ear=null,continuation=false){
   const start=skinCount,rows=(rings.length-1)*subdiv;
-  if(!skinBuilt)coatPatches.push({start,count:columns*rows});
+  if(!skinBuilt){
+    const band={start,columns,count:columns*(rows-Number(continuation))};
+    if(continuation)stitchBands(coatPatches[0],band);
+    coatPatches.push(band);
+  }
   // Add guard hairs on the haunches and rear leg feathers in the chase view.
   if(!skinBuilt&&!paint&&(tailRings||(!front&&!trunk))){
     // The tiny tail rings already have many guides per square cm.
@@ -4266,7 +4521,7 @@ function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings
     const end=tailRings?subdiv*7:subdiv*5;
     featherRanges.push({start:start+skip*columns,count:columns*(end-skip),thigh:!tailRings});
   }
-  for(let j=0;j<=rows;j++){
+  for(let j=Number(continuation);j<=rows;j++){
     const h=j/subdiv,i=min(floor(h),rings.length-2),t=h-i;
     const [p,w,r,A]=rings[i],[q,v,l,B]=rings[i+1];
     const before=rings[max(0,i-1)],after=rings[min(i+2,rings.length-1)];
@@ -4296,14 +4551,14 @@ function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings
         Y=add(mul(Z,cos(angle)),mul(upAxis,sin(angle)));
       }
     }
-    if(!skinBuilt)buildRow(j,h,rx,ry);
+    if(!skinBuilt)buildRow(j-Number(continuation),h,rx,ry);
     poseRow(center,X,Y,Z,rx,ry,blades,face,ear);
     skinCount+=columns;
   }
   function buildRow(j,h,rx,ry){
     // Preserve the old tail and saddle coordinates; the ruff continues
     // past the withers in that same parameterisation.
-    const ratio=tailRings?(h-tailRings)/10:h/(rings.length-1);
+    const ratio=tailRings?(h-tailRings)/10:continuation?(h+2)/14:h/(rings.length-1);
     const neck=tailRings?smooth(.59,.98,ratio):0;
     const tip=tailRings?1-smooth(-.045,.113,ratio):0;
     const hip=trunk&&!paint?(1-tip)*(1-smooth(.2,.45,ratio)):0;
@@ -4386,9 +4641,10 @@ function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings
       // The GPU resolves the brush direction in this moving frame.
       skinData[o+18]=face?5:trunk?1:breeches?3:paint?4:0;
       {
-        anatomy.set([x,y,ratio,side],idx*4);
+        anatomy.set([x,y,ratio,continuation?1:side],idx*4);
         skinLinks.set([idx+(k?-1:columns-1),idx+(k===columns-1?1-columns:1),
-          idx-(j?columns:0),idx+(j<rows?columns:0)],idx*4);
+          j?idx-columns:continuation?skinLinks[idx*4+2]:idx,
+          idx+(j+Number(continuation)<rows?columns:0)],idx*4);
       }
       // Immutable follicle map. Warp two overlapping whorls on a closed
       // ring so locks part and rejoin, with no seam around the spine.
@@ -4419,11 +4675,8 @@ function loft(rings,trunk,columns,subdiv,front=false,side=0,paint=null,tailRings
       skinData[o+11]=mix(.202-back*.48,.842,light)*occlusion;
       skinData[o+12]=length;
       if(paint)paint(o,h,rx*x,ry*y,x,y,idx*bindStride);
-      skinData[o+13]=u*columns;skinData[o+14]=j;
-      if(j){
-        const next=k===columns-1?idx-columns+1:idx+1;
-        skinIndex.push(idx-columns,next-columns,idx,idx,next-columns,next);
-      }
+      skinData[o+13]=u*columns;
+      skinData[o+14]=continuation?85+j:j;
     }
   }
 }
@@ -4435,9 +4688,11 @@ function coat(o,r,g,b,length){
 // Skull stations are in millimetres. The stop falls between the eye
 // sockets. Below it the cheeks taper slowly, then the whisker pads widen.
 const faceSections=[
-  [-88,-15,14,4],[-76,-55,38,58],[-58,-76,63,86],[-30,-79,78,98],
-  [-6,-81,82,97],[15,-79,79,92],[35,-72,67,80],[49,-62,48,67],
-  [62,-52,32,53],[76,-50,20,42],[93,-51,14,35],[110,-54,9,33],
+  // z at the poll, underside y, crown y, width, throat's forward offset.
+  // The first station coincides with the final neck row, without a cap.
+  [-69,-96,60,96,80],[-47,-84,76,98,68],[-21,-78,82,98,52],
+  [7,-77,79,92,33],[34,-72,67,81,14],[49,-62,48,67,6],
+  [62,-53,32,54,0],[76,-51,20,44,0],[93,-51,14,36],[110,-54,9,33],
   [125,-54,5,31],[138,-52,-5,24],[146,-42,-22,7]
 ];
 const eyeSite=[.0424,.0176,.056],eyeAngles=[.076,.439,-.074];
@@ -4447,14 +4702,16 @@ function sculptFace(o,h,x,y,u,v,k){
   // time. This keeps both eye rims registered to the moving bony orbit.
   const i=min(floor(h),faceSections.length-2),t=h-i;
   const sample=j=>{
-    const a=faceSections[max(0,i-1)][j],b=faceSections[i][j],
-      c=faceSections[i+1][j],d=faceSections[min(i+2,faceSections.length-1)][j];
+    const a=faceSections[max(0,i-1)][j]??0,b=faceSections[i][j]??0,
+      c=faceSections[i+1][j]??0,d=faceSections[min(i+2,faceSections.length-1)][j]??0;
     return b+.5*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
   };
-  const X=abs(x)*1000,Y=1000*y+.5*(sample(1)+sample(2)),Z=sample(0);
+  const rail=sample(4)*.5*(1-v);
+  const X=abs(x)*1000,Y=1000*y+.5*(sample(1)+sample(2)),Z=sample(0)+rail;
+  const mantle=1-smooth(0,2.87,h);
   const side=u<0?-1:1;
   const lobe=(cx,cy,cz,rx,ry,rz)=>exp(-(((X-cx)/rx)**2+((Y-cy)/ry)**2+((Z-cz)/rz)**2));
-  const nape=1-smooth(-45,15,Z);
+  const nape=1-smooth(-36,29,Z);
   const temple=smooth(.3,.65,abs(u))*smooth(.18,.44,v)*(1-smooth(-5,31,Z));
   bindShape[k+5]=.008*u*temple*(1-smooth(-75,-20,Z));
   bindShape[k+6]=.008*u*temple*smooth(-55,-16,Z);
@@ -4467,7 +4724,7 @@ function sculptFace(o,h,x,y,u,v,k){
   // furrow connects the whisker bed to the smile, on each side.
   const jowl=lobe(47,-30,48,27,23,26);
   const corner=lobe(43,-39,65,17,9,23);
-  const trough=lobe(38,-6,65,19,20,13);
+  const trough=lobe(38,-6,65,21,20,19);
   const fold=lobe(58,-17,48,22,8,17);
   const brow=lobe(37,38,44,26,15,20);
   const templeLine=lobe(63,15,39,16,4.9,24);
@@ -4481,9 +4738,9 @@ function sculptFace(o,h,x,y,u,v,k){
   const poll=lobe(51,51,4,37,27,46);
   const bed=lobe(16,-47,120,16,16,23);
   const taper=smooth(-9,-58,Y)*smooth(-45,14,Z)*(1-smooth(33,89,Z));
-  let dx=abs(u)*(4.4*poll+1.8*arch+3.6*muscle+1.8*jowl-1.1*fold+5.6*pad-4.9*crest+1.3*brow-5.8*taper);
-  let dy=3.7*poll+1.3*brow-4.6*muscle-5.6*jowl+1.8*arch+3.1*philtrum+3.6*pad*v-1.2*crest-2.6*bed;
-  let dz=4.4*arch+5.4*brow+6.2*bridge-1.6*fold+5.6*jowl+4.1*pad-3.2*philtrum-1.7*trough+1.6*bed;
+  let dx=abs(u)*(4.4*poll+1.8*arch+3.6*muscle+1.0*jowl-.8*fold+3.2*pad-3.4*crest+1.3*brow-5.8*taper);
+  let dy=2.8*poll+1.3*brow-4.1*muscle-3.3*jowl+1.8*arch+3.1*philtrum+3.6*pad*v-1.2*crest-2.6*bed;
+  let dz=4.4*arch+5.4*brow+6.2*bridge-1.6*fold+3.9*jowl+2.6*pad-3.2*philtrum-1.7*trough+1.6*bed;
   const p=[X+dx-eyeSite[0]*1000,Y+dy-eyeSite[1]*1000,Z+dz-eyeSite[2]*1000];
   const [a,b,depth]=socketAxes.map(axis=>dot(p,axis));
   const orbital=smooth(-29,-10,depth)*smooth(22,9,depth)*smooth(9,22,X);
@@ -4504,7 +4761,7 @@ function sculptFace(o,h,x,y,u,v,k){
   dx+=normal[0]*seatDepth;
   dy+=normal[1]*seatDepth;
   dz+=normal[2]*seatDepth;
-  if(h>=6&&h<=9){
+  if(h>=4&&h<=7){
     // Close over the globe in the tangent frame of the socket. The
     // upper fold sweeps farther than the lower lash line. Both slide
     // forward, staying outside the exposed part of the convex cornea.
@@ -4518,7 +4775,10 @@ function sculptFace(o,h,x,y,u,v,k){
     bindShape[k+6]=.001*travel[2];
     bindShape[k+7]=.001*travel[1];
   }
-  bindShape[k+2]=.001*side*dx;bindShape[k+3]=.001*dy;bindShape[k+4]=.001*dz;
+  const flesh=1-mantle;
+  bindShape[k+2]=.001*side*dx*flesh;
+  bindShape[k+3]=.001*dy*flesh;
+  bindShape[k+4]=.001*(rail+dz*flesh);
   // The lip retracts below the nose, then turns down into two folds
   // around the mouth. Lift the cheek above them, keeping the nose still.
   const upperLip=lobe(0,-52,127,30,12,23);
@@ -4529,8 +4789,10 @@ function sculptFace(o,h,x,y,u,v,k){
   // A slightly frayed edge opens out over the whisker pads.
   const fray=1.11*sin(.43*X+.13*Z)+.6*cos(.5*Y-.29*Z);
   const blaze=smooth(-5,5,1.7+27*smooth(68,114,Z)-X+fray)*smooth(58,72,Z);
-  const lip=smooth(-24,-64,Y+.046*X+3.3*fray);
-  const cream=max(blaze,lip,smooth(95,123,Z+4*abs(u)-7*v));
+  const lip=smooth(-8,-63,Y+.017*X+2.6*fray);
+  const bib=smooth(-22,-63,Y+.022*X+2.1*fray)*smooth(88,43,Z);
+  const throat=smooth(-.28,-.63,v+.04*sin(7*u));
+  const cream=mix(max(blaze,lip,bib,smooth(76,117,Z+9*abs(u)-5*v)),throat,mantle);
   const tear=lobe(28,8,59,10,10,16);
   const blush=lobe(56,-6,48,24,12,26);
   const freckles=lobe(32,-26,94,6,4,5)+lobe(32,-21,107,7,3,4)+lobe(32,-33,111,6,4,4);
@@ -4550,17 +4812,18 @@ function sculptFace(o,h,x,y,u,v,k){
   const orbitFur=orbital*(1-smooth(11.,28.,radius));
   const fringe=lobe(74,-41,3,36,21,44);
   const fur=max(.00034,.0049+.008*nape+.012*muscle+.005*jowl+.0023*arch+.011*fringe-.0056*orbitFur-.0011*snout);
-  coat(o,(mix(.812,1.131,cream)+.85*gold)*shade,
-    (mix(.498,1.06,cream)+1.14*gold)*shade,
-    (mix(.238,.989,cream)+1.22*gold)*shade,fur);
+  const wash=mix(shade+.057*bib,1-.07*throat,mantle);
+  coat(o,(mix(.812,1.131-.098*mantle,cream)+.85*gold*flesh)*wash,
+    (mix(.498-.034*mantle,1.06-.105*mantle,cream)+1.14*gold*flesh)*wash,
+    (mix(.238-.036*mantle,.989-.147*mantle,cream)+1.22*gold*flesh)*wash,mix(fur,.0178,mantle));
 }
 function skullCoat(head,aperture){
   const rings=faceSections.map(([z,lo,hi,r])=>
     [head.at([0,(lo+hi)*.0005,.001*z]),.001*r,(hi-lo)*.0005,head]);
   const first=ringCount;
-  loft(rings,true,64,4,false,0,sculptFace,0,true);
-  // Only stations six to nine span the eye sockets.
-  for(let row=first+24;row<=first+36;row++)ringPose[row*28+26]=1-aperture;
+  loft(rings,true,64,4,false,0,sculptFace,0,true,null,null,true);
+  // Logical row zero belongs to the neck.
+  for(let row=first+15;row<=first+27;row++)ringPose[row*28+26]=1-aperture;
 }
 function pinna(ear){
   const {root,fold,end,pin,s}=ear;
@@ -4572,7 +4835,7 @@ function pinna(ear){
     [end.at([0,-.024,-.002]),.023,.009,end],
     [end.at([0,-.006,-.001]),.013,.006,end],
     [end.at([0,0,-.001]),.0026,.0012,end]];
-  loft(rings,false,36,3,false,0,(o,h,x,z,u,v,k)=>{
+  loft(rings,false,36,3,false,s,(o,h,x,z,u,v,k)=>{
     const bowl=smooth(.4,2,h)*(1-smooth(3.5,5.65,h));
     const hollow=bowl*(1-u*u);
     const y=clamp(h/6);
@@ -4914,6 +5177,8 @@ async function init(){
   r.pose=s('muscle frames',ringPose.byteLength);
   r.shape=s('rest pose',bindShape.byteLength);
   r.links=s('surface neighbours',skinLinks.byteLength);
+  r.joins=s('skin junctions',joinCapacity*16);
+  r.fans=s('skin fans',fanWords*4);
   r.motion=s('skin springs',maxGuides*48);
   r.skin=buffer('skin',skinData.byteLength,VERTEX|STORAGE|COPY_SRC);
   r.hair=s('follicles',maxGuides*96);
@@ -4979,7 +5244,9 @@ async function init(){
   const slots={
     stamp:[0,1,2,6,25],schedule:[0,25,26,27],erode:[0,23,3,4,5,26,27],
     wave:[0,24,7,8,9],feel:[0,3,12],
-    pose:[0,17,21,22],drape:[0,15,17,18,19],formSkin:[0,15,17,18,19,20],
+    pose:[0,17,21,22],bridge:[15,17,28],
+    fair:[17,20,29],settle:[17,20,29],
+    drape:[0,15,17,18,19,29],formSkin:[0,17,18,19,20,29],
     emit:[0,1,10],moveDrops:[0,3,10,11,16],comb:[0,13,14,15]
   };
   for(const [entryPoint,used] of Object.entries(slots)){
@@ -4989,7 +5256,7 @@ async function init(){
         groups[entryPoint]=[0,1].map(i=>{
           const all=[r.params,r.pulses,r.forces,r.sand[i],r.sand[1-i],r.track,r.hits,r.pool[i],r.pool[1-i],
             r.rings,r.drops,r.dots,r.pads,r.skin,r.hair,r.anatomy,r.drawDots,r.muscle,r.motion,r.links,r.skin,r.pose,r.shape,r.forces,r.hits,
-            r.busy[i],r.busy[1-i],r.solve];
+            r.busy[i],r.busy[1-i],r.solve,r.joins,r.fans];
           const entries=used.map(binding=>({binding,resource:[5,9].includes(binding)?all[binding]:{buffer:all[binding]}}));
           return device.createBindGroup({layout:p.getBindGroupLayout(0),entries});
         });
@@ -5164,7 +5431,11 @@ function computeFrame(encoder,r,d){
   }
   run('moveDrops',dotSlots/64);run('feel',1);
   const count64=Math.ceil(skinCount/64);
-  run('pose',count64);run('drape',count64);run('formSkin',count64);run('comb',count64);
+  run('pose',count64);run('bridge',Math.ceil(joinCapacity/64));
+  for(let i=0;i<3;i++){
+    run('fair',Math.ceil(fanCount/64));run('settle',Math.ceil(fanCount/64));
+  }
+  run('drape',count64);run('formSkin',count64);run('comb',count64);
   pass.end();
 }
 function renderFrame(seeOcean){
@@ -5207,9 +5478,13 @@ function renderFrame(seeOcean){
   if(visibleScenery.length)q.writeBuffer(r.objects,0,new Float32Array(visibleScenery));
   q.writeBuffer(r.pose,0,ringPose,0,ringCount*28);
   if(!skinBuilt){
+    indexCoat();
     const type=new Uint32Array(maxGuides);
     for(const {start,count} of coatPatches)type.fill(1,start,start+count);
     for(const {start,count,thigh} of featherRanges)type.fill(thigh?3:2,start,start+count);
+    for(const i of skinCut)type[i]=0;
+    q.writeBuffer(r.joins,0,new Uint32Array(joins));
+    q.writeBuffer(r.fans,0,skinFans());
     q.writeBuffer(r.types,0,type);
     q.writeBuffer(r.shape,0,bindShape);
     q.writeBuffer(r.muscle,0,skinData,0,skinCount*skinStride);
