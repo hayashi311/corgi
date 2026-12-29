@@ -2284,15 +2284,18 @@ var<private> material: vec4f;
     let radial=select(sqrt(seam),1.,lid);
     let outside=axis.x*side;
     let corner=axis.x*axis.x;
-    let closed=-.239+(.296-.671*phase)*corner+.02*outside;
+    let closed=-.239+.208*corner+.02*outside;
+    let look=phase*view.eyeShift.y*(1.-corner);
     // The medial corner tapers into the tear duct. Both eyelids meet on
     // the same shallow arc, keeping a round, unscaled pupil underneath.
-    let line=mix(closed,-.025*outside-.232*corner-.239*max(-outside,0.),phase);
-    let extent=axis.y*phase*(1.-.521*corner)*(.864+.073*axis.y);
-    let lip=vec2f(axis.x*(.843+.157*phase)*(1.+.194*corner),extent+line);
+    let inner=max(-outside,0.);
+    let line=mix(closed,-.049-.062*outside-.129*corner-.268*inner*inner,phase)
+      +.423*look+.28*phase*(1.-phase)*(1.-corner);
+    let extent=axis.y*phase*(1.-.466*corner-.154*inner)*(.941+.019*axis.y);
+    let lip=vec2f(axis.x*(.898+.102*phase)*(1.+.13*corner+.035*inner),extent+line);
     var xy=mix(vec2f(0.,-.25*(1.-phase)),lip,radial);
     if(lid){
-      let bone=vec2f(1.74*axis.x,1.62*axis.y+.05*outside-.25*corner);
+      let bone=vec2f(1.63*axis.x,1.54*axis.y+.05*outside-.21*corner);
       xy=mix(xy,bone,seam);
     }
     // Fit the two surfaces to one convex dome, in metres. A rounded
@@ -2302,7 +2305,7 @@ var<private> material: vec4f;
     var axial=cap;
     if(lid){
       let roll=sin(3.141593*seam);
-      axial=cap+.16+roll*(2.55+.291*axis.y)-2.74*seam*seam;
+      axial=cap+.086+roll*(1.35+.08*axis.y)-3.51*seam*seam;
     }
     let ex=normalize(X);let ey=normalize(Y);let ez=normalize(Z);
     pos=center+.001*(ex*mm.x+ey*mm.y+ez*axial);
@@ -2311,18 +2314,18 @@ var<private> material: vec4f;
     return Output(select(vec3f(mm/12.,1.),vec3f(outside,axis.y,seam),lid),
                   clip,pos,normal,vec4f(phase,pigment.yzw));
   }
-  if(kind==10.){q.x*=1.+.119*q.y+.105*q.y*q.y;
-    q.y+=.035*abs(q.x)-.099*q.x*q.x;
-    let hole=vec2f(abs(q.x)-.49,q.y+.10-.396*(abs(q.x)-.44));
-    q.z*=1.-.183*q.x*q.x-.19*exp(-dot(hole,hole)*22.);}
+  if(kind==10.){q.x*=1.+.171*q.y+.068*q.y*q.y;
+    q.y+=.113*abs(q.x)-.146*q.x*q.x;
+    let hole=vec2f(abs(q.x)-.47,q.y+.128-.294*(abs(q.x)-.48));
+    q.z*=1.-.164*q.x*q.x-.29*exp(-dot(hole,hole)*22.);}
   var curl=0.;
   if(kind==11.){
     // Wait for the tongue to cross the lower lip before bending the tip.
     // Its length follows the same respiratory envelope as the jaw.
-    curl=max(0.,q.z-1.+.81*smoothstep(.036,.046,length(Z)));
-    q.x*=1.+.39*q.z*q.z;
+    curl=max(0.,q.z-1.+.763*smoothstep(.036,.046,length(Z)));
+    q.x*=1.+.58*q.z*q.z;
     // Curl the edges of the tongue, keeping a shallow central groove.
-    q.y-=2.23*curl*curl+.26*exp(-51.*q.x*q.x)*(1.-q.z);
+    q.y-=1.804*curl*curl+.19*exp(-51.*q.x*q.x)*(1.-q.z);
     q.y+=.33*q.x*q.x;
   }
   if(kind==9.){q*=.974+.19*sin(5.6*q.x+3.7*q.z+1.72*center.x)*cos(6.1*q.y+8.6*q.z);}
@@ -2356,50 +2359,51 @@ var<private> material: vec4f;
     // The pupil and iris sit behind a common reflecting cornea.
     // Each cornea turns outwards, but both pupils look down the muzzle.
     let side=material.b;
-    let p=uv.xy*.916+vec2f(.116*side,.023)-view.eyeShift;
+    let p=uv.xy*.928+vec2f(.147*side,.016)-view.eyeShift;
     let r=length(p);
     let az=atan2(p.y,p.x+.00001);
-    let fibre=.5+.5*sin(66.*az+2.*sin(r*25.+11.*az));
-    let iris=base*(.522+.128*fibre+.95*sat(-p.y));
-    let mask=smoothstep(.532,.668,r)*(1.-smoothstep(.841,1.051,r));
-    // Reflection follows the view across the fixed cornea. The lids
-    // shade the top, with a small strip of warm ground visible below.
+    let fibre=.5+.5*sin(79.*az+3.*sin(r*22.+13.*az));
+    let iris=vec3f(.296,.19,.134)*(.502+.163*fibre+.749*sat(-p.y));
+    let mask=smoothstep(.517,.685,r)*(1.-smoothstep(.816,1.067,r));
+    // Shadow of the upper eyelid and the dark limbal ring. A soft
+    // reflection of sky across the top preserves the brown lower iris.
     let ray=reflect(-v,n);
-    let sky=smoothstep(-.01,.65,ray.y);
-    let dome=exp(-3.7*dot(p-vec2f(0.,.36),p-vec2f(0.,.36)));
-    let shine=pow(sat(dot(ray,normalize(sun+vec3f(0.,.28,0.)))),118.);
-    let beach=pow(sat(dot(ray,normalize(vec3f(-.32,.77,.52)))),70.);
-    let catchPt=vec2f(-.133,.283)+.146*ray.xy;
+    let veil=smoothstep(.04,.63,ray.y);
+    let dome=exp(-3.4*dot(p-vec2f(0.,.38),p-vec2f(0.,.38)));
+    let shine=pow(sat(dot(ray,normalize(sun+vec3f(0.,.28,0.)))),130.);
+    let beach=pow(sat(dot(ray,normalize(vec3f(-.32,.77,.52)))),69.);
+    let catchPt=vec2f(-.143,.255)+vec2f(.237,.107)*ray.xy-view.eyeShift;
     let mark=p-catchPt;
-    rgb=mix(vec3f(.037,.029,.027),iris,mask)*light;
-    rgb+=vec3f(.088,.114,.143)*(.66*sky+.66*dome+.27*rim);
-    rgb+=vec3f(.91,.973,1.)*(1.28*exp(-137.*dot(mark,mark))+
-      .38*exp(-219.*dot(mark+.161,mark+.161))+.48*shine+.41*beach);
-    rgb*=1.-.57*smoothstep(.18,.93,uv.y);
-    rgb*=smoothstep(.02,.29,material.r);
-    rgb*=1.-.31*smoothstep(.35,1.,abs(p.x));
+    let lower=exp(-370.*(r-.895)*(r-.895))*sat(-p.y-.31);
+    rgb=mix(vec3f(.064,.044,.04),iris,mask)*light;
+    rgb+=vec3f(.118,.156,.2)*(.56*veil+.53*dome+.39*rim+.91*lower);
+    rgb*=1.-.49*smoothstep(.185,.94,uv.y);
+    rgb*=1.-.33*smoothstep(.48,1.,abs(p.x));
+    rgb+=vec3f(.895,.962,1.)*(1.03*exp(-dot(mark,mark*vec2f(137.,198.)))+
+      .30*exp(-239.*dot(mark+.167,mark+.167))+.39*shine+.39*beach);
+    rgb*=smoothstep(.02,.31,material.r);
   }
   if(kind==14.){rgb=base*light;}
   if(kind==13.){
     // As the eyelids travel, the moist edge remains narrow. The coat
     // rolls down from the brow instead of stretching the dark waterline.
     let aperture=material.r;
-    let edge=uv.z*mix(2.4,1.,aperture);
-    let canthus=1.-smoothstep(-1.,-.72,uv.x);
-    let tear=exp(-511.*(edge-.059)*(edge-.059))*sat(-.31-1.26*uv.y)*aperture;
-    let grain=noise(vec2f(uv.x*116.+3.*uv.z,uv.z*9.));
-    let fur=smoothstep(.012,.299,edge+.102*(grain-.5)-.19*canthus*aperture);
-    let dark=mix(.412,.675,smoothstep(.088,.64,uv.z))*(.78+.22*aperture);
-    let skin=vec3f(1.,.618,.328)*dark*(.79+.36*grain);
-    rgb=mix(vec3f(.071,.037,.032)+canthus*vec3f(.067,.029,.031),skin,fur)*light;
-    rgb+=tear*vec3f(.394,.421,.464)*(.6+.41*n.y+.19*canthus);
+    let edge=uv.z*mix(2.6,1.,aperture);
+    let canthus=1.-smoothstep(-1.,-.78,uv.x);
+    let tear=exp(-347.*(edge-.059)*(edge-.059))*sat(-.39-1.52*uv.y)*aperture;
+    let grain=noise(vec2f(uv.x*117.+4.*uv.z,uv.z*8.));
+    let fur=smoothstep(.055,.366,edge+.134*(grain-.5)-.144*canthus*aperture);
+    let dark=mix(.389,.68,smoothstep(.097,.55,uv.z))*(1.-.249*canthus);
+    let skin=vec3f(.772,.486,.259)*dark*(.83+.29*grain);
+    rgb=mix(vec3f(.084,.055,.052)+canthus*vec3f(.071,.035,.04),skin,fur)*light;
+    rgb+=tear*vec3f(.369,.414,.472)*(.75+.36*n.y+.12*canthus);
   }
   if(kind==10.){
     let p=vec2f(abs(uv.x),uv.y);
     let pore=noise(uv.xy*vec2f(48.,41.)+uv.z*10.);
-    let alar=p.y+.119-.396*(p.x-.44);
-    let hole=length(vec2f(3.76*(p.x-.49),3.54*alar));
-    let slit=smoothstep(.49,.752,p.x)*exp(-179.*(alar+.10)*(alar+.10));
+    let alar=p.y+.118-.294*(p.x-.48);
+    let hole=length(vec2f(3.98*(p.x-.465),3.64*alar));
+    let slit=smoothstep(.46,.759,p.x)*exp(-109.*(alar+.132)*(alar+.132));
     let groove=exp(-560.*p.x*p.x)*sat(.13-p.y*2.3);
     let shine=pow(sat(dot(reflect(-v,n),normalize(vec3f(-.33,.83,.42)))),12.);
     rgb=base*(.71+.52*pore+.43*sat(n.y))*light;
@@ -2407,13 +2411,13 @@ var<private> material: vec4f;
     rgb*=1.-.60*groove;
     let pebbles=noise(uv.xy*vec2f(89.,74.)+uv.z*33.);
     rgb+=vec3f(.069,.078,.089)*smoothstep(.56,.85,pebbles)*(.4+sat(n.y));
-    rgb+=vec3f(.13,.11,.103)*smoothstep(.42,.97,uv.y);
-    rgb+=vec3f(.093,.095,.104)*exp(-55.*(hole-1.11)*(hole-1.11))*sat(alar*5.);
+    rgb+=vec3f(.098,.088,.082)*smoothstep(.43,.98,uv.y);
+    rgb+=vec3f(.103,.105,.11)*exp(-25.*(hole-1.11)*(hole-1.11))*sat(alar*4.);
     rgb*=mix(.18,1.,smoothstep(.62,1.08,hole))*(1.-.53*slit);
   }
   if(kind==11.){
     let edge=smoothstep(.49,.99,abs(uv.x));
-    rgb*=.348+.602*smoothstep(.014,.96,uv.z)-.14*exp(-188.*uv.x*uv.x)*sat(1.2-uv.z);
+    rgb*=.314+.68*smoothstep(.038,.91,uv.z)-.13*exp(-128.*uv.x*uv.x)*sat(1.16-uv.z);
     rgb+=vec3f(.087,.063,.056)*(edge+.5*pow(sat(dot(v,n)),8.));
     rgb+=vec3f(.045,.034,.029)*noise(uv.xz*38.);
   }
@@ -3427,9 +3431,14 @@ fn comb(@builtin(global_invocation_id) id:vec3u){
     let lower=smoothstep(.19,.46,t)*(1.-smoothstep(.48,.68,t))*
       (1.-smoothstep(-.58,.21,v));
     local=mix(vec3f(.84*u,.62*v-.224+.33*brow,-1.35),vec3f(.84*u,-.76+.35*v,-1.17),nape);
-    local.x+=.53*u*whiskers;
-    local.y-=.83*lower;
-    local.z+=.49*lower;
+    // Sweep through the cheek and turn around the outer eye rather
+    // than combing a vertical strip down the sides of the forehead.
+    let temple=smoothstep(.24,.47,t)*(1.-smoothstep(.51,.63,t));
+    let arc=temple*smoothstep(.25,.61,abs(u));
+    local.x+=.53*u*whiskers+.74*u*arc;
+    local.y+=arc*(1.14*v-.36)+.38*whiskers*(1.-abs(u));
+    local.y-=.59*lower;
+    local.z+=.22*lower;
     loft=.035+.31*nape+.28*(1.-smoothstep(.4,.55,t))*(1.-smoothstep(-.62,.07,v));
   }
   let brush=x*local.x+cross(z,x)*local.y+z*local.z;
@@ -3704,8 +3713,8 @@ function pinnaFrames(d,head){
   return [-1,1].map(s=>{
     const k=s<0?'R':'L',pin=d['pin'+k],aim=d['aim'+k],tip=d['rim'+k];
     const lift=d['prick'+k],draw=d['draw'+k];
-    const root=head.sub([s*(.073-.004*lift),.043+.007*lift,-.020+.011*(draw-pin)],
-      -.018+.37*pin-.13*draw+d['base'+k],s*(.401+.86*aim),-s*(.491-.164*lift+.165*pin+.13*d.ears+.223*d.breath.gape));
+    const root=head.sub([s*(.075-.004*lift),.043+.007*lift,-.020+.011*(draw-pin)],
+      -.018+.37*pin-.13*draw+d['base'+k],s*(.443+.86*aim),-s*(.435-.154*lift+.165*pin+.13*d.ears+.238*d.breath.mouth+.055*d.breath.gape));
     // Orient each span *before* advancing its endpoint. A rotating end
     // cap alone cannot displace a tip relative to its root.
     const mid=.35*Math.tanh(d['fold'+k]/.35),lag=.47*Math.tanh(tip/.47)-mid;
@@ -4426,12 +4435,12 @@ function coat(o,r,g,b,length){
 // Skull stations are in millimetres. The stop falls between the eye
 // sockets. Below it the cheeks taper slowly, then the whisker pads widen.
 const faceSections=[
-  [-88,-15,14,4],[-76,-56,39,60],[-58,-73,64,85],[-30,-81,79,99],
-  [-6,-82,83,97],[15,-77,78,91],[35,-68,64,80],[49,-56,46,68],
-  [62,-52,31,52],[76,-50,20,40],[93,-51,13,35],[110,-52,7,33],
-  [125,-53,1,31],[138,-50,-9,22],[146,-41,-22,7]
+  [-88,-15,14,4],[-76,-55,38,58],[-58,-76,63,86],[-30,-79,78,98],
+  [-6,-81,82,97],[15,-79,79,92],[35,-72,67,80],[49,-62,48,67],
+  [62,-52,32,53],[76,-50,20,42],[93,-51,14,35],[110,-54,9,33],
+  [125,-54,5,31],[138,-52,-5,24],[146,-42,-22,7]
 ];
-const eyeSite=[.0418,.019,.057],eyeAngles=[.089,.482,.009];
+const eyeSite=[.0424,.0176,.056],eyeAngles=[.076,.439,-.074];
 const socketAxes=rotate(identity,...eyeAngles);
 function sculptFace(o,h,x,y,u,v,k){
   // Evaluate the same Catmull-Rom as loft in head space, only at bind
@@ -4452,34 +4461,44 @@ function sculptFace(o,h,x,y,u,v,k){
   bindShape[k+7]=.007*temple;
   // A continuous arch at the temple and two cheek planes. The masseter
   // below the arch draws backwards as the mandible opens.
-  const arch=lobe(71,-2,31,24,17,34);
+  const arch=lobe(68,-3,29,26,17,36);
   const muscle=lobe(66,-27,14,42,26,53);
   // Jowls curl under the cheekbone beside the jaw. A nasolabial
   // furrow connects the whisker bed to the smile, on each side.
-  const jowl=lobe(44,-33,47,24,31,29);
-  const corner=lobe(40,-32,67,16,12,20);
+  const jowl=lobe(47,-30,48,27,23,26);
+  const corner=lobe(43,-39,65,17,9,23);
   const trough=lobe(38,-6,65,19,20,13);
   const fold=lobe(58,-17,48,22,8,17);
-  const brow=lobe(42,40,43,24,14,21);
-  const templeLine=lobe(68,11,37,20,5,25);
-  const bridge=lobe(0,17,65,16,25,22);
-  const pad=lobe(22,-32,112,19,23,30);
+  const brow=lobe(37,38,44,26,15,20);
+  const templeLine=lobe(63,15,39,16,4.9,24);
+  const bridge=lobe(0,15,67,24,27,24);
+  const pad=lobe(20,-34,113,18,25,38);
   const snout=smooth(60,95,Z)*(1-smooth(124,146,Z));
   const philtrum=exp(-((X/4.7)**2))*smooth(-25,-49,Y)*snout;
   const crest=smooth(.03,.83,v)*smooth(60,77,Z)*(1-smooth(107,134,Z));
-  let dx=abs(u)*(1.8*arch+2.4*muscle+2.93*jowl-1.54*fold+2.57*pad-6.4*crest+2.9*brow);
-  let dy=1.9*brow-5.1*muscle-8.62*jowl+2.3*arch+1.6*philtrum+6.2*pad*v-2.5*crest;
-  let dz=5.2*arch+7.1*brow+3.8*bridge-1.3*fold+7.6*jowl+5.3*pad-2.2*philtrum-2.7*trough;
+  // The forehead is flatter between the pinnae. Round the lower
+  // whisker beds separately around the shallow split at the upper lip.
+  const poll=lobe(51,51,4,37,27,46);
+  const bed=lobe(16,-47,120,16,16,23);
+  const taper=smooth(-9,-58,Y)*smooth(-45,14,Z)*(1-smooth(33,89,Z));
+  let dx=abs(u)*(4.4*poll+1.8*arch+3.6*muscle+1.8*jowl-1.1*fold+5.6*pad-4.9*crest+1.3*brow-5.8*taper);
+  let dy=3.7*poll+1.3*brow-4.6*muscle-5.6*jowl+1.8*arch+3.1*philtrum+3.6*pad*v-1.2*crest-2.6*bed;
+  let dz=4.4*arch+5.4*brow+6.2*bridge-1.6*fold+5.6*jowl+4.1*pad-3.2*philtrum-1.7*trough+1.6*bed;
   const p=[X+dx-eyeSite[0]*1000,Y+dy-eyeSite[1]*1000,Z+dz-eyeSite[2]*1000];
   const [a,b,depth]=socketAxes.map(axis=>dot(p,axis));
   const orbital=smooth(-29,-10,depth)*smooth(22,9,depth)*smooth(9,22,X);
-  const lidY=b+.12+.004*a*a-.047*a;
-  const radius=hypot(.862*a,1.18*lidY);
+  // Corners run beyond the dome. Make room at the inner corner in the
+  // same socket frame so the skin cannot cut the eye off in a circle.
+  const duct=smooth(-4,-18,a);
+  const lidY=b+.35+.005*a*a-.041*a+1.62*duct;
+  const radius=hypot((.838-.07*duct)*a,1.134*lidY);
   const socket=orbital*(1-smooth(9.8,24,radius));
   const seat=smooth(8.4,21.3,radius);
   // A broader brow carries the transition into the forehead. Keep
   // the fleshy upper rim close to the eyelid during a pant.
-  const rimHeight=-2.4+seat*(5.39+.96*smooth(-1,15,b))-2.18*smooth(19,35,radius);
+  const cut=smooth(6,14,abs(a))*(1-smooth(2,10,abs(lidY)));
+  const rimHeight=-1.46+seat*(3.93+.58*smooth(-1,15,b))-1.9*smooth(19,35,radius)
+    -cut*(1.22+1.25*duct)*(1-smooth(15,23,abs(a)));
   const seatDepth=(rimHeight-depth)*orbital*(1-smooth(14.5,33,radius));
   const normal=socketAxes[2];
   dx+=normal[0]*seatDepth;
@@ -4500,34 +4519,40 @@ function sculptFace(o,h,x,y,u,v,k){
     bindShape[k+7]=.001*travel[1];
   }
   bindShape[k+2]=.001*side*dx;bindShape[k+3]=.001*dy;bindShape[k+4]=.001*dz;
-  bindShape[k+8]=-.001*muscle+.0019*fold+.0028*arch+.010*corner+.0009*jowl+.008*pad;
-  // A narrow broken streak on the forehead meets the wider white
-  // bridge below the inner corners. The longer side coat stays russet.
-  const fray=.91*sin(.43*X+.13*Z)+.6*cos(.5*Y-.29*Z);
-  const blaze=smooth(-4,4,1.8+28*smooth(65,113,Z)-X+fray)*smooth(56,69,Z);
-  const streak=abs(x*1e3-1.5*sin(.09*Z))-2.2-3.25*exp(-(((Z-41)/11)**2));
-  const glabella=smooth(4,-2.6,streak+fray)*smooth(35,58,Z)*smooth(.62,.93,v);
-  const lip=smooth(-16,-49,Y+.008*X+2.3*fray);
-  const cream=max(blaze,.65*glabella,lip,smooth(89,121,Z+6*abs(u)-8*v));
-  const tear=lobe(30,8,59,16,13,13);
-  const blush=lobe(52,-5,52,21,13,19);
+  // The lip retracts below the nose, then turns down into two folds
+  // around the mouth. Lift the cheek above them, keeping the nose still.
+  const upperLip=lobe(0,-52,127,30,12,23);
+  const commissure=lobe(39,-36,73,15,14,19);
+  bindShape[k+8]=.0029*muscle+.0021*fold+.0038*arch+.002*corner+
+    .004*jowl+.003*pad+.0078*upperLip-.003*commissure;
+  // End the narrow white tip below the eyes. Keep the forehead tan.
+  // A slightly frayed edge opens out over the whisker pads.
+  const fray=1.11*sin(.43*X+.13*Z)+.6*cos(.5*Y-.29*Z);
+  const blaze=smooth(-5,5,1.7+27*smooth(68,114,Z)-X+fray)*smooth(58,72,Z);
+  const lip=smooth(-24,-64,Y+.046*X+3.3*fray);
+  const cream=max(blaze,lip,smooth(95,123,Z+4*abs(u)-7*v));
+  const tear=lobe(28,8,59,10,10,16);
+  const blush=lobe(56,-6,48,24,12,26);
   const freckles=lobe(32,-26,94,6,4,5)+lobe(32,-21,107,7,3,4)+lobe(32,-33,111,6,4,4);
-  const saddle=lobe(12,56,31,43,24,40);
-  const eyeBag=lobe(52,3,51,22,7,18);
-  const browFurrow=lobe(29,33,53,8,18,18);
-  const mouthEdge=lobe(27,-41,97,14,8,35);
-  const plane=1-.621*corner-.122*trough-.129*browFurrow-.169*eyeBag
+  const saddle=lobe(10,47,36,21,28,43);
+  const eyeBag=lobe(51,2,51,19,5,18);
+  const browFurrow=lobe(24,34,54,9,17,17);
+  const mouthEdge=lobe(28,-44,97,15,7,39);
+  const plane=1-.52*corner-.088*trough-.089*browFurrow-.12*eyeBag
     -.154*mouthEdge-.12*smooth(-30,-65,Y)-.009*jowl;
-  const shade=plane*(1-.495*socket)*(1-.49*tear-.24*templeLine-.109*fold)*
-    (1-.106*saddle-.075*snout-.131*lobe(70,38,6,26,25,43))*
-    (1-.066*nape-.125*smooth(117,146,Z)-.14*freckles-.11*philtrum);
+  const shade=plane*(1-.33*socket)*(1-.625*tear-.406*templeLine-.086*fold)*
+    (1-.124*saddle-.075*snout-.131*lobe(70,38,6,26,25,43))*
+    (1-.066*nape-.125*smooth(117,146,Z)-.214*freckles-.24*philtrum);
   const warm=1.-cream;
-  const gold=warm*(.194*brow+.311*blush+.117*arch+.067*muscle);
+  // Lighter arches over the orbits, warm tear tracks and pale cheek whiskers.
+  const browPatch=lobe(40,42,45,19,10,18);
+  const gold=warm*(.078*brow+.124*browPatch+.315*blush+.052*arch+.045*muscle+.085*lobe(72,-17,19,27,17,33));
   const orbitFur=orbital*(1-smooth(11.,28.,radius));
-  const fur=max(.00027,.0042+.010*nape+.015*muscle+.0056*jowl+.0038*arch-.0052*orbitFur-.0007*snout);
+  const fringe=lobe(74,-41,3,36,21,44);
+  const fur=max(.00034,.0049+.008*nape+.012*muscle+.005*jowl+.0023*arch+.011*fringe-.0056*orbitFur-.0011*snout);
   coat(o,(mix(.812,1.131,cream)+.85*gold)*shade,
-    (mix(.479,1.06,cream)+1.14*gold)*shade,
-    (mix(.213,.989,cream)+1.22*gold)*shade,fur);
+    (mix(.498,1.06,cream)+1.14*gold)*shade,
+    (mix(.238,.989,cream)+1.22*gold)*shade,fur);
 }
 function skullCoat(head,aperture){
   const rings=faceSections.map(([z,lo,hi,r])=>
@@ -4553,12 +4578,12 @@ function pinna(ear){
     const y=clamp(h/6);
     bindShape[k+4]=-.015*hollow+.004*bowl*s*u+.005*bowl*u*u;
     bindShape[k+5]=-.002*y*y;
-    const inside=smooth(.27,.67,v)*smooth(.99,1.72,h)*(1-smooth(4.9,5.8,h));
-    const depth=.938+.114*y-.332*hollow-.086*bowl*s*u;
-    const tuft=inside*(.26+.67*smooth(.1,.56,abs(u)))*(1-smooth(2.6,5.,h));
+    const inside=smooth(.23,.59,v)*smooth(.77,1.87,h)*(1-smooth(4.84,5.75,h));
+    const depth=.954+.114*y-.295*hollow-.113*bowl*s*u;
+    const tuft=inside*(.32+.73*smooth(.18,.72,abs(u)))*(1-smooth(2.9,5.15,h));
     const rim=.015-.123*smooth(.62,.99,abs(u));
-    coat(o,mix(.775+rim,.938*depth,inside)+tuft*.16,mix(.456+rim,.685*depth,inside)+tuft*.273,
-      mix(.231+rim,.537*depth,inside)+tuft*.24,.003+.009*tuft+.005*(1-y)**3);
+    coat(o,mix(.775+rim,.938*depth,inside)+tuft*.16,mix(.456+rim,.716*depth,inside)+tuft*.311,
+      mix(.231+rim,.576*depth,inside)+tuft*.31,.003+.012*tuft+.006*(1-y)**3);
   },0,false,null,ear);
 }
 
@@ -4600,11 +4625,14 @@ function corgi(){
   }
   const {head,ears}=rig.neck;
 
-  const blink=1-.996*pow(max(0,cos(1.79*t+1.1+.28*sin(3*t))),92);
+  const blink=1-.996*pow(max(0,cos(1.79*t+1.1+.28*sin(3*t))),84);
   const breath=d.breath;
   // Both meshes share an eye frame. The Y length transmits only the
   // lid opening, never a scale on the iris or its surface normals.
-  const aperture=blink*(.933-.405*breath.gape*breath.gape);
+  // Resting lids follow the gaze. The cheek lifts with the slower
+  // mouth envelope, so fast pants cannot pump the lids once per stride.
+  const smile=.74*breath.mouth+.26*breath.gape;
+  const aperture=blink*clamp(.906+.27*d.eyeLift-.314*smile*smile+.018*breath.flow*smile,.51,.976);
   skullCoat(head,aperture);
   for(const ear of ears)pinna(ear);
   for(const s of [-1,1]){
@@ -4613,40 +4641,42 @@ function corgi(){
     eye.part(zero,shape,[.213,.129,s],5);
     eye.part(zero,shape,[.081,.046,s],13);
   }
-  const nose=head.sub([0,-.032,.141],.184);
-  nose.part(zero,[.0231,.0188,.0167],[.097,.09,.087],10);
-  link(nose.at([0,-.015,.005]),head.at([0,-.050,.133]),.00083,[.203,.162,.149]);
+  const nose=head.sub([0,-.0238,.142],.154);
+  nose.part(zero,[.0226,.018,.0182],[.097,.09,.087],10);
 
   // Each station describes the lip line, the width inside the jowls
   // and the depth of the chin. Hinge the mandible under the cheekbone.
   // Stretch the dark lining between *both* lips, even at partial gape.
   const open=breath.gape,hinge=[0,-.032,.03];
-  const jaw=head.sub(hinge,-.031-.476*open);
+  const jaw=head.sub(hinge,-.023-.461*open);
   const lips=[
     [.020,-.028,.026,.014],[.039,-.031,.033,.019],
     [.054,-.034,.034,.022],[.073,-.042,.033,.022],
     [.092,-.047,.033,.020],[.111,-.049,.03,.017],
-    [.124,-.05,.024,.016],[.13,-.051,.014,.012],
-    [.134,-.052,.0001,.0001]];
+    [.125,-.05,.024,.016],[.132,-.051,.014,.012],
+    [.137,-.052,.0001,.0001]];
   const chin=lips.map(([z,y,width,depth])=>
     [jaw.at([0,y+.034-depth*.5-.0007,z-.03]),width*(.926+.194*open)*(1-.117*smooth(.079,.122,z)),depth*.5,jaw]);
   // Horizontal loops turn inwards from the gums to the throat.
   // A recessed lining leaves the tongue and teeth in front of it.
-  const lining=[0,.18,.43,.74,1].map(t=>{
-    const corner=lerp(jaw.at([0,-.005,.019]),head.at([0,-.027-.008*open,.048]),t);
-    const lip=lerp(jaw.at([0,-.019,.099]),head.at([0,-.049,.129]),t);
-    const axis=mul(sub(lip,corner),1-.406*smooth(0,.42,open)*(1-t*t*t));
+  const lining=[0,.19,.45,.69,1].map(t=>{
+    const corner=lerp(jaw.at([0,-.005,.019]),head.at([0,-.025-.003*open,.049]),t);
+    // The vault of the palate runs right up under the whisker beds.
+    // Recess its centre between the cheeks so it only shows as a lip.
+    const lip=lerp(jaw.at([0,-.019,.103]),head.at([0,-.041,.134]),t);
+    const axis=mul(sub(lip,corner),1-.279*smooth(0,.49,open)*(1-t*t*t));
     // The smile broadens at the cheek and rounds into the lower lip.
-    const cheek=.033+.017*open+.009*open*sin(PI*t)-(.009+.013*open)*(1-t)**2
-      -(.005+.017*open)*smooth(.31,.93,t);
+    const cheek=.033+.012*open+.004*open*sin(PI*t)-(.008+.005*open)*(1-t)**2
+      -(.004+.009*open)*smooth(.39,.94,t);
     return [corner,cheek,hypot(...axis),head,axis];
   });
   loft(lining,true,40,2,false,0,(o,h,x,y,u,v,k)=>{
-    bindShape[k+2]=-(.009+.005*smooth(.62,2.17,h))*u*max(0,v);
-    bindShape[k+3]=.031*max(0,-v)+.0025*u*u;
-    bindShape[k+4]=u*u*(-.0084+.0172*smooth(0,2.46,h));
+    bindShape[k+2]=-(.006+.005*smooth(.62,2.17,h))*u*max(0,v);
+    const roof=smooth(2.23,3.84,h)*smooth(.09,.94,v);
+    bindShape[k+3]=.028*max(0,-v)+.0025*u*u-.011*roof;
+    bindShape[k+4]=u*u*(-.007+.006*smooth(0,2.46,h));
     // Recess the upper corners as the outer cheek rolls up in a pant.
-    bindShape[k+8]=-.012*u*u*smooth(.65,2.28,h);
+    bindShape[k+8]=-.012*u*u*smooth(.65,2.28,h)+.007*roof;
     const edge=abs(u),palette=.132*(1-smooth(.42,.86,edge))*smooth(.0,1.5,h);
     coat(o,.097+.089*edge+palette,.04+.039*edge+.27*palette,.051+.03*edge+.42*palette,.00008);
   },0,true);
@@ -4661,37 +4691,37 @@ function corgi(){
   // outer side is continuous with the cheek while the lip rolls in.
   const foldFrame=head.sub(zero,-PI/2);
   for(const s of [-1,1]){
-    const grin=smooth(.06,.78,open);
-    const upper=head.at([s*(.038+.008*grin),-.032+.005*grin,.046+.004*grin]);
-    const lower=jaw.at([s*(.023+.003*grin),-.015,.044]);
-    const curl=.008*grin;
+    const grin=smooth(.05,.81,open);
+    const upper=head.at([s*(.035+.009*grin),-.038+.003*grin,.044+.009*grin]);
+    const lower=jaw.at([s*(.024+.006*grin),-.016,.056]);
+    const curl=.004*grin;
     const web=[
-      [upper,.012,.014+curl,foldFrame],
-      [lerp(upper,lower,.31),.012,.014+curl,foldFrame],
-      [lerp(upper,lower,.63),.010,.013+curl*.48,foldFrame],
-      [lerp(upper,lower,.85),.007,.012,foldFrame],
-      [lower,.003,.006,foldFrame]];
+      [upper,.011,.016+curl,foldFrame],
+      [lerp(upper,lower,.31),.011,.015+curl,foldFrame],
+      [lerp(upper,lower,.63),.011,.014+curl*.48,foldFrame],
+      [lerp(upper,lower,.85),.006,.012,foldFrame],
+      [lower,.003,.009,foldFrame]];
     loft(web,true,12,2,false,0,(o,h,x,y,u,v,k)=>{
-      const roll=smooth(-.55,.79,u*s)*(1-smooth(.33,.94,v));
-      const fringe=roll*(1-smooth(2.57,4,h));
-      const shade=1-.287*smooth(0,3.,h);
-      bindShape[k+4]=-.002*v;
+      const roll=smooth(-.66,.58,u*s)*(1-smooth(.23,.96,v));
+      const fringe=roll*(1-smooth(2.17,3.83,h));
+      const shade=1-.412*smooth(.57,3.4,h);
+      bindShape[k+4]=-.0016*v-.0019*(1-u*u)*smooth(1.4,3.6,h);
       coat(o,mix(.16,.917*shade,roll),mix(.072,.788*shade,roll),
         mix(.047,.61*shade,roll),.00018+.0069*fringe);
     },0,true);
     for(let j=0;j<4;j++){
-      const root=head.at([s*(.035-.0011*j),-.023-.0031*j,.092+.006*j]);
-      const tip=head.at([s*(.067-.002*j),-.024-.0057*j,.079+.012*j]);
-      link(root,tip,.000134,[.729,.657,.56],14);
+      const root=head.at([s*(.034-.0011*j),-.021-.0031*j,.093+.006*j]);
+      const tip=head.at([s*(.056-.003*j),-.021-.0044*j,.092+.008*j]);
+      link(root,tip,.000117,[.494,.39,.298],14);
     }
     // Low gum line peeking over the mandible. Ease the teeth up
     // with the lip rather than flashing them on at a threshold.
     const reveal=smooth(.22,.82,open);
     if(reveal>0){
       for(let k=0;k<3;k++){
-        const base=[s*(.0253-.00152*k),-.018+.003*reveal,.05+.006*k];
-        jaw.part(base,[.0017*reveal,(.0032+.00093*k)*reveal,.00269*reveal],
-          [.643,.543,.452],0,.27,-s*.05,.1*s);
+        const base=[s*(.0272-.00167*k),-.017+.0037*reveal,.055+.0051*k];
+        jaw.part(base,[.0019*reveal,(.0039+.00074*k)*reveal,.00255*reveal],
+          [.544,.44,.363],0,.27,-s*.05,.1*s);
       }
     }
   }
@@ -4699,8 +4729,10 @@ function corgi(){
     // The tip rests just inside the lip on a shallow breath.
     // Colour follows exposure as the tongue extends out of shadow.
     const show=breath.tongue,exposure=smooth(.15,.73,show);
-    jaw.part([.0011*sin(w)+.0019*d.turn,-.0079+.002*breath.flow-.005*(1-exposure),.064+.011*show-.007*sin(PI*show)],
-      [.0238*(.625+.375*show),.0084*sqrt(show),.028+.0188*show],
+    const hang=.0019*d.turn+.0012*sin(w-.54)*breath.effort;
+    const reach=.064+(.008+.0021*breath.flow)*show-.009*sin(PI*show);
+    jaw.part([hang,-.008+.0017*breath.flow-.005*(1-exposure),reach],
+      [.0244*(.625+.375*show),.0084*sqrt(show),.028+.018*show],
       [.423+.467*exposure,.154+.265*exposure,.212+.275*exposure],11,.04+.04*breath.flow,.035*d.turn);
   }
   if(!skinBuilt&&(skinCount>maxGuides||ringCount*28>ringPose.length))
